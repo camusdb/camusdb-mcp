@@ -1,0 +1,6 @@
+# CamusDB configuration for the CI container. It replaces the image's /app/Config/config.yml.
+# The inline C# settings are off by default and come only from this file, not from env vars.
+# They are on here so the tests of list_functions, list_triggers and show_create run.
+data_dir: /data/
+inline_functions_enabled: true
+inline_triggers_enabled: true

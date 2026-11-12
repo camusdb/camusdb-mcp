@@ -31,7 +31,8 @@ public sealed record QueryResult(IReadOnlyList<Dictionary<string, object?>> Rows
 /// Against a server with authentication enabled the credentials travel in the connection string
 /// (see <see cref="McpConfig"/>) and the client handles the login/token exchange itself: one login
 /// per credential set, cached process-wide, so the short-lived connections opened here do not each
-/// pay for a password verification. Authentication failures are re-thrown with the CamusDB error
+/// pay for a password verification. Errors that a retry does not fix (authentication, inline C#
+/// budgets and compiles, SnapshotTooOld) are re-thrown with the CamusDB error
 /// code and an actionable hint, since a bare "authentication failed" invites a pointless retry.
 /// </summary>
 public sealed class CamusClient
@@ -48,29 +49,30 @@ public sealed class CamusClient
     }
 
     /// <summary>
-    /// Runs <paramref name="action"/>, re-throwing an authentication/authorization
-    /// <see cref="CamusException"/> with its code and a remediation hint folded into the message.
+    /// Runs <paramref name="action"/>, re-throwing a <see cref="CamusException"/> that has a known
+    /// remediation (see <see cref="ErrorHint"/>) with its code and the hint folded into the message.
     /// The code is preserved so callers can still branch on it; every other exception passes
     /// through untouched.
     /// </summary>
-    private static async Task<T> WithAuthDiagnostics<T>(Func<Task<T>> action)
+    private static async Task<T> WithErrorDiagnostics<T>(Func<Task<T>> action)
     {
         try
         {
             return await action().ConfigureAwait(false);
         }
-        catch (CamusException ex) when (AuthHint(ex.Code) is { } hint)
+        catch (CamusException ex) when (ErrorHint(ex.Code) is { } hint)
         {
             throw new CamusException(ex.Code, $"{ex.Message} [{ex.Code}] {hint}");
         }
     }
 
     /// <summary>
-    /// Remediation hint for the authentication error codes, or null for any other code (which is
-    /// left alone). These failures are never fixed by retrying the tool call, so each hint says
-    /// what has to change instead.
+    /// Remediation hint for an error code that a retry of the same tool call does not fix, or null
+    /// for any other code (which is left alone). The codes are the authentication errors, the
+    /// inline C# function and trigger errors a read or an insert can meet, and SnapshotTooOld.
+    /// Each hint says what has to change instead of a retry.
     /// </summary>
-    private static string? AuthHint(string code) => code switch
+    public static string? ErrorHint(string code) => code switch
     {
         "CADB0516" =>
             "The server requires authentication and the credentials were missing, wrong, or expired. " +
@@ -87,6 +89,24 @@ public sealed class CamusClient
             "Credentials were sent over a plaintext connection where the server requires TLS. Use an " +
             "https:// endpoint, or run the server with --require-tls-when-auth-enabled false when the " +
             "plaintext hop stays inside the trust boundary.",
+        "CADB0840" =>
+            "A call of an inline C# function (or one fire of an inline trigger) went over its time, memory, " +
+            "array or stack budget. The same arguments go over it again, so retrying will not help: call the " +
+            "function on fewer or smaller values, or ask an operator to raise inline_function_call_timeout_ms " +
+            "or inline_function_allocation_limit_bytes.",
+        "CADB0845" =>
+            "The node that answered could not compile an inline C# function or trigger that the statement " +
+            "needs. Other nodes are not affected. Call list_functions (or list_triggers) and read the state " +
+            "column of that node for the compiler's reason. A rolling upgrade can cause it: the function " +
+            "works again when every node runs the same build.",
+        "CADB0846" =>
+            "An inline C# trigger on the table runs its SQL as its owner, and the owner no longer exists " +
+            "or was never set (the trigger was created while authentication was off). Retrying will not " +
+            "help: a superuser must recreate the trigger. Call list_triggers to find it.",
+        "CADB0847" =>
+            "SnapshotTooOld: the read needs revision history that the server already pruned, for example a " +
+            "read older than the retention age. A retry at the same timestamp gets the same answer. Run " +
+            "the read again as a new statement, or read as of a newer time.",
         _ => null,
     };
 
@@ -100,7 +120,7 @@ public sealed class CamusClient
         string sql,
         IReadOnlyDictionary<string, JsonElement>? parameters,
         int cap,
-        CancellationToken ct) => WithAuthDiagnostics(async () =>
+        CancellationToken ct) => WithErrorDiagnostics(async () =>
     {
         await using CamusConnection connection = await OpenAsync(database, ct).ConfigureAwait(false);
         using CamusCommand command = connection.CreateSelectCommand(sql);
@@ -136,7 +156,7 @@ public sealed class CamusClient
         string? database,
         string sql,
         IReadOnlyDictionary<string, JsonElement>? parameters,
-        CancellationToken ct) => WithAuthDiagnostics(async () =>
+        CancellationToken ct) => WithErrorDiagnostics(async () =>
     {
         await using CamusConnection connection = await OpenAsync(database, ct).ConfigureAwait(false);
         using CamusCommand command = connection.CreateCamusCommand(sql);
@@ -154,7 +174,7 @@ public sealed class CamusClient
         string? database,
         string sql,
         IReadOnlyDictionary<string, JsonElement>? parameters,
-        CancellationToken ct) => WithAuthDiagnostics(async () =>
+        CancellationToken ct) => WithErrorDiagnostics(async () =>
     {
         await using CamusConnection connection = await OpenAsync(database, ct).ConfigureAwait(false);
         using CamusCommand command = connection.CreateCamusCommand(sql);
@@ -171,7 +191,7 @@ public sealed class CamusClient
 
     /// <summary>Creates a database via the client's dedicated CREATE DATABASE entry point.</summary>
     public Task CreateDatabaseAsync(string name, bool ifNotExists, CancellationToken ct) =>
-        WithAuthDiagnostics<object?>(async () =>
+        WithErrorDiagnostics<object?>(async () =>
         {
             await using CamusConnection connection = await OpenAsync(name, ct).ConfigureAwait(false);
             await connection.CreateDatabaseAsync(name, ifNotExists, ct).ConfigureAwait(false);

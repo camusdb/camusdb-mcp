@@ -42,6 +42,12 @@ public sealed record ListViewsResult(string[] Views, Dictionary<string, object?>
 /// <summary>Result of <c>list_sequences</c>: one row per sequence in a database.</summary>
 public sealed record ListSequencesResult(Dictionary<string, object?>[] Sequences);
 
+/// <summary>Result of <c>list_functions</c>: one row per inline function in a database.</summary>
+public sealed record ListFunctionsResult(Dictionary<string, object?>[] Functions);
+
+/// <summary>Result of <c>list_triggers</c>: one row per trigger (inline or extension form) in a database.</summary>
+public sealed record ListTriggersResult(Dictionary<string, object?>[] Triggers);
+
 /// <summary>Result of <c>show_create</c>: the object's name and the DDL statement that recreates it.</summary>
 public sealed record ShowCreateResult(string Name, string Ddl);
 
@@ -285,15 +291,51 @@ public sealed class CamusDbTools
         return new ListSequencesResult([.. result.Rows]);
     }
 
-    /// <summary>Returns the DDL statement that recreates a table, view, materialized view or sequence.</summary>
+    /// <summary>Lists the inline C# functions of a database.</summary>
     [McpServerTool]
-    [Description("Get the DDL statement that recreates an object (SHOW CREATE TABLE / VIEW / MATERIALIZED VIEW / SEQUENCE). Kind is 'table' (default), 'view', 'materialized_view' or 'sequence'.")]
+    [Description("List the inline C# functions of a database (SHOW FUNCTIONS, created with CREATE FUNCTION ... LANGUAGE csharp): name, arguments, returns, null_input, language, owner, generation (how many times the function was replaced), source_sha256, rule_revision and state. The state is the view of the node that answers: 'not compiled', 'compiled', or 'failed: <reason>'; read it when a statement fails with CADB0845. A function body reads no table, so a SELECT that calls one stays read-only. Use show_create with kind 'function' for the body. Functions of a loaded C# extension are listed by list_extensions instead. Requires SELECT or CREATE on the database.")]
+    public static async Task<ListFunctionsResult> ListFunctions(
+        CamusClient camus,
+        [Description("Database name.")] string database,
+        CancellationToken ct)
+    {
+        IdentifierValidator.Validate(database, "database");
+        QueryResult result = await camus.QueryAsync(database, "SHOW FUNCTIONS", null, 0, ct).ConfigureAwait(false);
+        return new ListFunctionsResult([.. result.Rows]);
+    }
+
+    /// <summary>Lists the triggers of a database, or of one table.</summary>
+    [McpServerTool]
+    [Description("List the row triggers of a database (SHOW TRIGGERS), or of one table (SHOW TRIGGERS ON table): name, table, timing (BEFORE or AFTER), events, form ('csharp' for an inline body, or the extension form with type_name and extension), owner, source_sha256 and created_at. A trigger fires on insert_rows and can write to other tables in the same transaction, so check the triggers of a table before you insert into it. Use show_create with kind 'trigger' and the table for the body. Requires SELECT or ALTER on the database.")]
+    public static async Task<ListTriggersResult> ListTriggers(
+        CamusClient camus,
+        [Description("Database name.")] string database,
+        [Description("Optional table name. When set, only the triggers of this table are listed.")] string? table = null,
+        CancellationToken ct = default)
+    {
+        IdentifierValidator.Validate(database, "database");
+
+        string sql = "SHOW TRIGGERS";
+        if (!string.IsNullOrWhiteSpace(table))
+        {
+            IdentifierValidator.Validate(table, "table");
+            sql = $"SHOW TRIGGERS ON {table}";
+        }
+
+        QueryResult result = await camus.QueryAsync(database, sql, null, 0, ct).ConfigureAwait(false);
+        return new ListTriggersResult([.. result.Rows]);
+    }
+
+    /// <summary>Returns the DDL statement that recreates a table, view, materialized view, sequence, function or trigger.</summary>
+    [McpServerTool]
+    [Description("Get the DDL statement that recreates an object (SHOW CREATE TABLE / VIEW / MATERIALIZED VIEW / SEQUENCE / FUNCTION / TRIGGER). Kind is 'table' (default), 'view', 'materialized_view', 'sequence', 'function' (an inline C# function, with its body) or 'trigger' (with its body or its EXTERNAL NAME; needs table).")]
     public static async Task<ShowCreateResult> ShowCreate(
         CamusClient camus,
         [Description("Database name.")] string database,
         [Description("Object name.")] string name,
-        [Description("Object kind: 'table' (default), 'view', 'materialized_view' or 'sequence'.")] string? kind = null,
+        [Description("Object kind: 'table' (default), 'view', 'materialized_view', 'sequence', 'function' or 'trigger'.")] string? kind = null,
         [Description("Tables only: if true, omits the secondary indexes (SHOW CREATE TABLE ... WITHOUT INDEXES). The primary key is always included.")] bool withoutIndexes = false,
+        [Description("Triggers only (required for kind 'trigger'): the table the trigger is on (SHOW CREATE TRIGGER name ON table).")] string? table = null,
         CancellationToken ct = default)
     {
         IdentifierValidator.Validate(database, "database");
@@ -305,8 +347,10 @@ public sealed class CamusDbTools
             "view" => $"SHOW CREATE VIEW {name}",
             "materialized_view" or "materialized view" => $"SHOW CREATE MATERIALIZED VIEW {name}",
             "sequence" => $"SHOW CREATE SEQUENCE {name}",
+            "function" => $"SHOW CREATE FUNCTION {name}",
+            "trigger" => $"SHOW CREATE TRIGGER {name} ON {ValidatedTriggerTable(table)}",
             _ => throw new CamusException("CADB0400",
-                $"Unknown object kind '{kind}'. Accepted: table, view, materialized_view, sequence."),
+                $"Unknown object kind '{kind}'. Accepted: table, view, materialized_view, sequence, function, trigger."),
         };
 
         QueryResult result = await camus.QueryAsync(database, sql, null, 0, ct).ConfigureAwait(false);
@@ -321,6 +365,18 @@ public sealed class CamusDbTools
             .Select(kv => kv.Value?.ToString() ?? "")
             .FirstOrDefault() ?? "";
         return new ShowCreateResult(name, ddl);
+    }
+
+    /// <summary>
+    /// Validates the table of a <c>SHOW CREATE TRIGGER</c>. A trigger name is unique per table only,
+    /// so the statement needs the table, and a missing one is refused here with a direct message.
+    /// </summary>
+    private static string ValidatedTriggerTable(string? table)
+    {
+        if (string.IsNullOrWhiteSpace(table))
+            throw new CamusException("CADB0400",
+                "show_create with kind 'trigger' needs table: the table the trigger is on. Call list_triggers to find it.");
+        return IdentifierValidator.Validate(table, "table");
     }
 
     /// <summary>Returns the optimizer statistics for a table.</summary>

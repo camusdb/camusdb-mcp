@@ -30,7 +30,11 @@ jobs:
 
       - name: Start CamusDB
         # 5095 = REST/JSON API (used by CamusDB.Client's default transport and the integration tests).
-        run: docker run -d -p 5095:5095 -p 5096:5096 -v camus-data:/data --name camusdb camusdb/camusdb:latest
+        # The mounted configuration turns on inline C# functions and triggers (see .github/camusdb-ci.yml).
+        run: >-
+          docker run -d -p 5095:5095 -p 5096:5096 -v camus-data:/data
+          -v "${{ github.workspace }}/.github/camusdb-ci.yml:/app/Config/config.yml:ro"
+          --name camusdb camusdb/camusdb:latest
 
       - name: Wait for CamusDB to be ready
         run: |

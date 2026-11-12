@@ -626,12 +626,12 @@ public sealed class TestCamusDbToolsIntegration
                 ifNotExists: false,
                 CancellationToken.None);
 
-            ShowCreateResult full = await CamusDbTools.ShowCreate(Camus, Db, table, null, false, CancellationToken.None);
+            ShowCreateResult full = await CamusDbTools.ShowCreate(Camus, Db, table, null, false, ct: CancellationToken.None);
             Assert.Equal(table, full.Name);
             Assert.Contains("CREATE TABLE", full.Ddl, StringComparison.OrdinalIgnoreCase);
             Assert.Contains($"ix_{table}_email", full.Ddl);
 
-            ShowCreateResult bare = await CamusDbTools.ShowCreate(Camus, Db, table, "table", true, CancellationToken.None);
+            ShowCreateResult bare = await CamusDbTools.ShowCreate(Camus, Db, table, "table", true, ct: CancellationToken.None);
             Assert.DoesNotContain($"ix_{table}_email", bare.Ddl);
         }
         finally
@@ -664,10 +664,10 @@ public sealed class TestCamusDbToolsIntegration
             ListSequencesResult sequences = await CamusDbTools.ListSequences(Camus, Db, CancellationToken.None);
             Assert.Contains(sequences.Sequences, r => r.TryGetValue("sequence", out object? v) && (v as string) == sequence);
 
-            ShowCreateResult viewDdl = await CamusDbTools.ShowCreate(Camus, Db, view, "view", false, CancellationToken.None);
+            ShowCreateResult viewDdl = await CamusDbTools.ShowCreate(Camus, Db, view, "view", false, ct: CancellationToken.None);
             Assert.Contains("CREATE VIEW", viewDdl.Ddl, StringComparison.OrdinalIgnoreCase);
 
-            ShowCreateResult sequenceDdl = await CamusDbTools.ShowCreate(Camus, Db, sequence, "sequence", false, CancellationToken.None);
+            ShowCreateResult sequenceDdl = await CamusDbTools.ShowCreate(Camus, Db, sequence, "sequence", false, ct: CancellationToken.None);
             Assert.Contains("CREATE SEQUENCE", sequenceDdl.Ddl, StringComparison.OrdinalIgnoreCase);
         }
         finally
