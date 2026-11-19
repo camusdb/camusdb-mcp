@@ -12,7 +12,7 @@ server makes the connection string.
 | --- | --- | --- |
 | `CAMUS_MCP_CONNECTION_STRING` | none | The full connection string. When set, the server ignores `CAMUS_MCP_ENDPOINT`. |
 | `CAMUS_MCP_ENDPOINT` | `http://localhost:5095` | The CamusDB address. To spread calls over more than one node, separate the addresses with commas. |
-| `CAMUS_MCP_DEFAULT_DATABASE` | none | The database for a tool call that does not name one. The `Database` key of the connection string also sets it. |
+| `CAMUS_MCP_DEFAULT_DATABASE` | none | The database for a tool call that does not name one, or that names an empty string. The `Database` key of the connection string also sets it. |
 | `CAMUS_MCP_TIMEOUT_SECONDS` | `10` | The time limit of one statement. It applies only with `CAMUS_MCP_ENDPOINT`. |
 | `CAMUS_MCP_MAX_ROWS` | `1000` | The largest number of rows that `select_query` returns. |
 | `CAMUS_MCP_USER` | none | The user to log in as. See [Authentication](authentication.md). |
@@ -23,7 +23,20 @@ server makes the connection string.
 ## Which database a tool uses
 
 1. A `database` input in the tool call.
-2. If the call has none: `CAMUS_MCP_DEFAULT_DATABASE`.
+2. If the call has none, or gives an empty string: `CAMUS_MCP_DEFAULT_DATABASE`.
 
-Some statements do not need a database, for example `SHOW DATABASES`. All statements that read a
-table need one.
+The `database` input is optional on each tool. If a tool needs a database and the call gives none,
+and no default is set, the call fails with `CADB0400`. The message tells you to give `database` or to
+set `CAMUS_MCP_DEFAULT_DATABASE`.
+
+`select_query` runs also with no database. Then only statements that need no database work, for
+example `SHOW DATABASES`.
+
+The default database does not limit access. A call can name any database that the CamusDB user can
+reach. See [Security](security.md).
+
+## Log
+
+The server writes its log to stderr, at the `Warning` level and higher. stdout carries only the MCP
+messages, as the MCP stdio transport requires. Most MCP clients keep the stderr of a server in their
+own log. A failed tool call adds an entry with the full error.

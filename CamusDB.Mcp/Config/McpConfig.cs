@@ -48,7 +48,11 @@ public sealed class McpConfig
     /// </summary>
     public string BaseConnectionString { get; set; } = "Endpoint=http://localhost:5095";
 
-    /// <summary>Default database applied when a tool call omits one (may be null).</summary>
+    /// <summary>
+    /// Default database applied when a tool call omits one, or names it as an empty string (may be
+    /// null). It only fills in a missing argument: a call can still name any database that the
+    /// CamusDB user can reach.
+    /// </summary>
     public string? DefaultDatabase { get; set; }
 
     /// <summary>Hard cap on rows returned by <c>select_query</c>.</summary>
@@ -143,11 +147,35 @@ public sealed class McpConfig
     }
 
     /// <summary>
+    /// The database a tool call runs in: <paramref name="database"/> when the call names one, else
+    /// <see cref="DefaultDatabase"/>. A null, empty or white-space name counts as no name, because an
+    /// agent can send <c>""</c> for an argument it means to leave out. Null when neither is set.
+    /// </summary>
+    public string? ResolveDatabase(string? database)
+    {
+        if (!string.IsNullOrWhiteSpace(database))
+            return database;
+
+        return string.IsNullOrWhiteSpace(DefaultDatabase) ? null : DefaultDatabase;
+    }
+
+    /// <summary>
+    /// Like <see cref="ResolveDatabase"/>, for a tool that cannot run without a database. Throws
+    /// <see cref="CamusException"/> with code <c>CADB0400</c> when the call names none and no default
+    /// is set, with the two ways to give one.
+    /// </summary>
+    public string RequireDatabase(string? database) =>
+        ResolveDatabase(database) ?? throw new CamusException(
+            "CADB0400",
+            "No database: pass the database argument, or set CAMUS_MCP_DEFAULT_DATABASE on the MCP server " +
+            "to use one database when a call names none.");
+
+    /// <summary>
     /// Produces a <see cref="CamusConnectionStringBuilder"/> scoped to <paramref name="database"/>.
-    /// The <c>Database</c> entry from the base connection string is replaced by
-    /// <paramref name="database"/> (falling back to <see cref="DefaultDatabase"/>, then to an empty
-    /// string). CamusDB context-free statements such as <c>SHOW DATABASES</c> tolerate an empty
-    /// database; table-scoped statements require a real one.
+    /// The <c>Database</c> entry from the base connection string is replaced by the database that
+    /// <see cref="ResolveDatabase"/> gives, or by an empty string when it gives none. CamusDB
+    /// context-free statements such as <c>SHOW DATABASES</c> tolerate an empty database;
+    /// table-scoped statements require a real one.
     ///
     /// Credentials configured out of band (<see cref="User"/>, <see cref="Password"/>,
     /// <see cref="AccessToken"/>, <see cref="TokenLifetimeSeconds"/>) are merged in here, replacing
@@ -157,7 +185,7 @@ public sealed class McpConfig
     public CamusConnectionStringBuilder BuildConnectionString(string? database)
     {
         CamusConnectionStringBuilder builder = new(BaseConnectionString);
-        builder.Config["Database"] = database ?? DefaultDatabase ?? "";
+        builder.Config["Database"] = ResolveDatabase(database) ?? "";
 
         SetCredential(builder, UserKeys, User);
         SetCredential(builder, PasswordKeys, Password);

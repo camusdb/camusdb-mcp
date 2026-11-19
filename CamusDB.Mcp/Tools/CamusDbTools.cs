@@ -155,6 +155,17 @@ public sealed class CamusDbTools
         "decimal; varchar, char, text (also sized); boolean; blob (also sized); timestamp; guid; bigserial. " +
         "numeric has a fixed precision of 38 and scale of 9 and takes no (p, s) arguments.";
 
+    /// <summary>
+    /// Added to the description of each <c>database</c> argument. The argument is optional for the
+    /// agent (<see cref="DefaultValueAttribute"/> keeps it out of the schema's required list), and a
+    /// missing or empty value falls back to CAMUS_MCP_DEFAULT_DATABASE.
+    /// </summary>
+    private const string DefaultDatabaseNote =
+        " Omit it, or pass an empty string, to use the default database of the MCP server " +
+        "(CAMUS_MCP_DEFAULT_DATABASE); with no default, the call fails.";
+
+    private const string DatabaseDescription = "Database name." + DefaultDatabaseNote;
+
     // Mirrors field_type in the CamusDB grammar (plus the SERIAL / BIGSERIAL shorthand), so a type
     // the server would parse is accepted here and anything else is refused before SQL composition.
     // The type text is interpolated into the CREATE TABLE statement, so this match is also what keeps
@@ -191,10 +202,10 @@ public sealed class CamusDbTools
     [Description("List all tables in a database.")]
     public static async Task<ListTablesResult> ListTables(
         CamusClient camus,
-        [Description("Database name.")] string database,
+        [Description(DatabaseDescription), DefaultValue(null)] string? database,
         CancellationToken ct)
     {
-        IdentifierValidator.Validate(database, "database");
+        database = RequiredDatabase(camus, database);
         QueryResult result = await camus.QueryAsync(database, "SHOW TABLES", null, 0, ct).ConfigureAwait(false);
         string[] names = result.Rows
             .Select(r => GetStringField(r, "tables", "Table", "table"))
@@ -208,10 +219,10 @@ public sealed class CamusDbTools
     [Description("List all branches of a root database. Returns an empty list if no branches exist. The database parameter is the root database whose branches to list; an unknown name surfaces a DatabaseDoesntExist error.")]
     public static async Task<ListBranchesResult> ListBranches(
         CamusClient camus,
-        [Description("Root database name whose branches to list.")] string database,
+        [Description("Root database name whose branches to list." + DefaultDatabaseNote), DefaultValue(null)] string? database,
         CancellationToken ct)
     {
-        IdentifierValidator.Validate(database, "database");
+        database = RequiredDatabase(camus, database);
         QueryResult result = await camus.QueryAsync(database, $"SHOW BRANCHES FROM {database}", null, 0, ct).ConfigureAwait(false);
         return new ListBranchesResult([.. result.Rows.Select(BranchToRow)]);
     }
@@ -221,11 +232,11 @@ public sealed class CamusDbTools
     [Description("List all readable indexes on a table. Indexes still being backfilled are omitted.")]
     public static async Task<ListIndexesResult> ListIndexes(
         CamusClient camus,
-        [Description("Database name.")] string database,
+        [Description(DatabaseDescription), DefaultValue(null)] string? database,
         [Description("Table name.")] string table,
         CancellationToken ct)
     {
-        IdentifierValidator.Validate(database, "database");
+        database = RequiredDatabase(camus, database);
         IdentifierValidator.Validate(table, "table");
         QueryResult result = await camus.QueryAsync(database, $"SHOW INDEXES FROM {table}", null, 0, ct).ConfigureAwait(false);
         return new ListIndexesResult([.. result.Rows]);
@@ -236,11 +247,11 @@ public sealed class CamusDbTools
     [Description("Get detailed schema for a table (column names, types, nullability, primary key, indexes, defaults).")]
     public static async Task<GetTableSchemaResult> GetTableSchema(
         CamusClient camus,
-        [Description("Database name.")] string database,
+        [Description(DatabaseDescription), DefaultValue(null)] string? database,
         [Description("Table name.")] string table,
         CancellationToken ct)
     {
-        IdentifierValidator.Validate(database, "database");
+        database = RequiredDatabase(camus, database);
         IdentifierValidator.Validate(table, "table");
         QueryResult result = await camus.QueryAsync(database, $"SHOW COLUMNS FROM {table}", null, 0, ct).ConfigureAwait(false);
         return new GetTableSchemaResult([.. result.Rows]);
@@ -251,10 +262,10 @@ public sealed class CamusDbTools
     [Description("List the ancestors of a branch database: its parent, grandparent and so on up to the root (depth 1 = immediate parent). Returns an empty list for a root database.")]
     public static async Task<ListAncestorsResult> ListAncestors(
         CamusClient camus,
-        [Description("Branch database name whose ancestors to list.")] string database,
+        [Description("Branch database name whose ancestors to list." + DefaultDatabaseNote), DefaultValue(null)] string? database,
         CancellationToken ct)
     {
-        IdentifierValidator.Validate(database, "database");
+        database = RequiredDatabase(camus, database);
         QueryResult result = await camus.QueryAsync(database, $"SHOW ANCESTORS FROM {database}", null, 0, ct).ConfigureAwait(false);
         return new ListAncestorsResult([.. result.Rows.Select(AncestorToRow)]);
     }
@@ -264,10 +275,10 @@ public sealed class CamusDbTools
     [Description("List the views and materialized views in a database. Each materialized view reports whether it is populated and when it was last refreshed.")]
     public static async Task<ListViewsResult> ListViews(
         CamusClient camus,
-        [Description("Database name.")] string database,
+        [Description(DatabaseDescription), DefaultValue(null)] string? database,
         CancellationToken ct)
     {
-        IdentifierValidator.Validate(database, "database");
+        database = RequiredDatabase(camus, database);
         QueryResult views = await camus.QueryAsync(database, "SHOW VIEWS", null, 0, ct).ConfigureAwait(false);
         QueryResult materialized = await camus.QueryAsync(database, "SHOW MATERIALIZED VIEWS", null, 0, ct).ConfigureAwait(false);
 
@@ -283,10 +294,10 @@ public sealed class CamusDbTools
     [Description("List the sequences in a database with their options (start_value, increment, min_value, max_value, cache, owned_by, comment). reserved_upto is an upper bound on the values issued so far, not the last value.")]
     public static async Task<ListSequencesResult> ListSequences(
         CamusClient camus,
-        [Description("Database name.")] string database,
+        [Description(DatabaseDescription), DefaultValue(null)] string? database,
         CancellationToken ct)
     {
-        IdentifierValidator.Validate(database, "database");
+        database = RequiredDatabase(camus, database);
         QueryResult result = await camus.QueryAsync(database, "SHOW SEQUENCES", null, 0, ct).ConfigureAwait(false);
         return new ListSequencesResult([.. result.Rows]);
     }
@@ -296,10 +307,10 @@ public sealed class CamusDbTools
     [Description("List the inline C# functions of a database (SHOW FUNCTIONS, created with CREATE FUNCTION ... LANGUAGE csharp): name, arguments, returns, null_input, language, owner, generation (how many times the function was replaced), source_sha256, rule_revision and state. The state is the view of the node that answers: 'not compiled', 'compiled', or 'failed: <reason>'; read it when a statement fails with CADB0845. A function body reads no table, so a SELECT that calls one stays read-only. Use show_create with kind 'function' for the body. Functions of a loaded C# extension are listed by list_extensions instead. Requires SELECT or CREATE on the database.")]
     public static async Task<ListFunctionsResult> ListFunctions(
         CamusClient camus,
-        [Description("Database name.")] string database,
+        [Description(DatabaseDescription), DefaultValue(null)] string? database,
         CancellationToken ct)
     {
-        IdentifierValidator.Validate(database, "database");
+        database = RequiredDatabase(camus, database);
         QueryResult result = await camus.QueryAsync(database, "SHOW FUNCTIONS", null, 0, ct).ConfigureAwait(false);
         return new ListFunctionsResult([.. result.Rows]);
     }
@@ -309,11 +320,11 @@ public sealed class CamusDbTools
     [Description("List the row triggers of a database (SHOW TRIGGERS), or of one table (SHOW TRIGGERS ON table): name, table, timing (BEFORE or AFTER), events, form ('csharp' for an inline body, or the extension form with type_name and extension), owner, source_sha256 and created_at. A trigger fires on insert_rows and can write to other tables in the same transaction, so check the triggers of a table before you insert into it. Use show_create with kind 'trigger' and the table for the body. Requires SELECT or ALTER on the database.")]
     public static async Task<ListTriggersResult> ListTriggers(
         CamusClient camus,
-        [Description("Database name.")] string database,
+        [Description(DatabaseDescription), DefaultValue(null)] string? database,
         [Description("Optional table name. When set, only the triggers of this table are listed.")] string? table = null,
         CancellationToken ct = default)
     {
-        IdentifierValidator.Validate(database, "database");
+        database = RequiredDatabase(camus, database);
 
         string sql = "SHOW TRIGGERS";
         if (!string.IsNullOrWhiteSpace(table))
@@ -331,14 +342,14 @@ public sealed class CamusDbTools
     [Description("Get the DDL statement that recreates an object (SHOW CREATE TABLE / VIEW / MATERIALIZED VIEW / SEQUENCE / FUNCTION / TRIGGER). Kind is 'table' (default), 'view', 'materialized_view', 'sequence', 'function' (an inline C# function, with its body) or 'trigger' (with its body or its EXTERNAL NAME; needs table).")]
     public static async Task<ShowCreateResult> ShowCreate(
         CamusClient camus,
-        [Description("Database name.")] string database,
+        [Description(DatabaseDescription), DefaultValue(null)] string? database,
         [Description("Object name.")] string name,
         [Description("Object kind: 'table' (default), 'view', 'materialized_view', 'sequence', 'function' or 'trigger'.")] string? kind = null,
         [Description("Tables only: if true, omits the secondary indexes (SHOW CREATE TABLE ... WITHOUT INDEXES). The primary key is always included.")] bool withoutIndexes = false,
         [Description("Triggers only (required for kind 'trigger'): the table the trigger is on (SHOW CREATE TRIGGER name ON table).")] string? table = null,
         CancellationToken ct = default)
     {
-        IdentifierValidator.Validate(database, "database");
+        database = RequiredDatabase(camus, database);
         IdentifierValidator.Validate(name, "name");
 
         string sql = (kind?.Trim().ToLowerInvariant() ?? "table") switch
@@ -384,11 +395,11 @@ public sealed class CamusDbTools
     [Description("Get the optimizer statistics for a table (SHOW STATISTICS FOR TABLE): one row per target, discriminated by 'kind' (table counters, per-column estimates, composite-key estimates, per-index entry counts). Columns that do not apply to a row's kind are null. Check last_analyzed before trusting the values; run ANALYZE out of band to refresh them.")]
     public static async Task<GetTableStatisticsResult> GetTableStatistics(
         CamusClient camus,
-        [Description("Database name.")] string database,
+        [Description(DatabaseDescription), DefaultValue(null)] string? database,
         [Description("Table name.")] string table,
         CancellationToken ct)
     {
-        IdentifierValidator.Validate(database, "database");
+        database = RequiredDatabase(camus, database);
         IdentifierValidator.Validate(table, "table");
         QueryResult result = await camus.QueryAsync(database, $"SHOW STATISTICS FOR TABLE {table}", null, 0, ct).ConfigureAwait(false);
         return new GetTableStatisticsResult([.. result.Rows]);
@@ -400,12 +411,12 @@ public sealed class CamusDbTools
 
     /// <summary>Executes a read-only SELECT or SHOW statement.</summary>
     [McpServerTool]
-    [Description("Execute a SELECT, SHOW or DESCRIBE statement, including UNION / INTERSECT / EXCEPT [ALL] set operations. Mutating statements (INSERT, UPDATE, DELETE, DROP, CREATE) and row-locking reads (SELECT ... FOR UPDATE) are rejected before execution. Results are capped at max_rows (default 1000). NUMERIC values are returned as their exact decimal text. Parameters may be JSON scalars or arrays of scalars (bound as array parameters).")]
+    [Description("Execute a SELECT, SHOW or DESCRIBE statement, including UNION / INTERSECT / EXCEPT [ALL] set operations and WITH [RECURSIVE] queries (common table expressions). Mutating statements (INSERT, UPDATE, DELETE, DROP, CREATE, also after a WITH clause) and row-locking reads (SELECT ... FOR UPDATE) are rejected before execution. Results are capped at max_rows (default 1000). NUMERIC values are returned as their exact decimal text, and INTERVAL values as ISO-8601 text such as 'P1DT2H'. Parameters may be JSON scalars or arrays of scalars (bound as array parameters).")]
     public static async Task<SelectQueryResult> SelectQuery(
         CamusClient camus,
         McpConfig config,
-        [Description("Database name (required for table queries; may be empty for SHOW DATABASES).")] string? database,
-        [Description("SQL SELECT, SHOW or DESCRIBE statement to execute.")] string sql,
+        [Description("Database name. Omit it, or pass an empty string, to use the default database of the MCP server (CAMUS_MCP_DEFAULT_DATABASE). With no default, only statements that need no database run, such as SHOW DATABASES."), DefaultValue(null)] string? database,
+        [Description("SQL SELECT (optionally after a WITH clause), SHOW or DESCRIBE statement to execute.")] string sql,
         [Description("Named parameters referenced in the SQL with @name placeholders. Values are JSON scalars or arrays of scalars. A number with more than 15 significant digits binds as an exact NUMERIC.")] Dictionary<string, JsonElement>? parameters = null,
         [Description("Maximum rows to return (default 1000, hard cap).")] int? maxRows = null,
         CancellationToken ct = default)
@@ -420,14 +431,15 @@ public sealed class CamusDbTools
 
     /// <summary>Executes an EXPLAIN statement to get the query plan.</summary>
     [McpServerTool]
-    [Description("Execute an EXPLAIN statement. Mode can be 'plan' (default), 'logical', 'physical', or 'analyze'. If the sql argument already starts with EXPLAIN, it is forwarded as-is; otherwise EXPLAIN is prepended. 'analyze' runs the SELECT and reports measured per-operator statistics; it is unsupported on a FROM-less SELECT, and surfaces as a tool error there. A row-locking read (FOR UPDATE) is accepted in the plan modes, which take no lock, and rejected under 'analyze', which takes the locks.")]
+    [Description("Execute an EXPLAIN statement. Mode can be 'plan' (default), 'logical', 'physical', or 'analyze'. If the sql argument already starts with EXPLAIN, it is forwarded as-is; otherwise EXPLAIN is prepended to the SELECT, which may start with a WITH clause. Rows come parent first; on current servers each row has a depth (0 for the root, one more for each level down), and a client must read it to rebuild the tree, because a join or a set operation has two children. 'analyze' runs the SELECT and reports measured per-operator statistics (actual_rows, rows_read and actual_time_ms, which includes the time of the node's inputs); it is unsupported on a FROM-less SELECT, and surfaces as a tool error there. A row-locking read (FOR UPDATE) is accepted in the plan modes, which take no lock, and rejected under 'analyze', which takes the locks.")]
     public static async Task<ExplainQueryResult> ExplainQuery(
         CamusClient camus,
-        [Description("Database name.")] string database,
-        [Description("SQL to explain (SELECT statement or full EXPLAIN statement).")] string sql,
+        [Description(DatabaseDescription), DefaultValue(null)] string? database,
+        [Description("SQL to explain: a SELECT statement (optionally after a WITH clause) or a full EXPLAIN statement.")] string sql,
         [Description("Plan mode: 'plan' (default), 'logical', 'physical', or 'analyze'.")] string? mode = null,
         CancellationToken ct = default)
     {
+        database = RequiredDatabase(camus, database);
         string keyword = StatementGuard.AssertExplain(sql, mode);
 
         string explainSql;
@@ -475,13 +487,13 @@ public sealed class CamusDbTools
     [Description("Create a new table. Columns are specified as a typed list; identifiers and types are validated before SQL composition. Accepted types: oid, int64, float64, float32, numeric, string, string(N), bool, bytes, bytes(N), date, datetime, uuid, array(T) for a scalar T, serial (an int64 identity column), and their SQL aliases.")]
     public static async Task<CreateTableResult> CreateTable(
         CamusClient camus,
-        [Description("Database name.")] string database,
+        [Description(DatabaseDescription), DefaultValue(null)] string? database,
         [Description("Table name (valid SQL identifier).")] string name,
         [Description("Column definitions.")] IReadOnlyList<ColumnDefinition> columns,
         [Description("If true, uses CREATE TABLE IF NOT EXISTS.")] bool ifNotExists = false,
         CancellationToken ct = default)
     {
-        IdentifierValidator.Validate(database, "database");
+        database = RequiredDatabase(camus, database);
         IdentifierValidator.Validate(name, "table name");
 
         if (columns == null || columns.Count == 0)
@@ -545,7 +557,7 @@ public sealed class CamusDbTools
     [Description("Insert one or more rows into a table. Rows are a list of column→value objects. Values are passed as SQL parameters (no string interpolation). Large batches are chunked to respect the per-transaction mutation limit; each chunk commits on its own. onConflict sets what happens to a row whose unique key is already taken: 'error' (default) fails the chunk, 'do_nothing' skips the row (INSERT ... ON CONFLICT DO NOTHING), and 'upsert' updates the stored row with the row's values (UPSERT INTO, or ON CONFLICT (conflictColumns) DO UPDATE). With 'upsert', a key must appear only once in a chunk of 500 rows. returning lists columns to read back from each written row, such as generated ids. Returns the number of rows written: inserted plus updated rows; skipped rows are not counted.")]
     public static async Task<InsertRowsResult> InsertRows(
         CamusClient camus,
-        [Description("Database name.")] string database,
+        [Description(DatabaseDescription), DefaultValue(null)] string? database,
         [Description("Table name.")] string table,
         [Description("Rows to insert. Each row is an object mapping column names to values (string, number, bool, or null).")] IReadOnlyList<Dictionary<string, JsonElement>> rows,
         [Description("What to do with a row whose unique key is already taken: 'error' (default), 'do_nothing' or 'upsert'. 'upsert' needs the UPDATE privilege as well as INSERT.")] string? onConflict = null,
@@ -553,7 +565,7 @@ public sealed class CamusDbTools
         [Description("Columns to return from each written row, or ['*'] for every column. The values are the stored values, so they include defaults such as gen_id(), sequence and serial values. Under 'upsert' an updated row returns its new values. Needs the SELECT privilege.")] IReadOnlyList<string>? returning = null,
         CancellationToken ct = default)
     {
-        IdentifierValidator.Validate(database, "database");
+        database = RequiredDatabase(camus, database);
         IdentifierValidator.Validate(table, "table");
 
         string action = ParseConflictAction(onConflict);
@@ -641,11 +653,11 @@ public sealed class CamusDbTools
     public static async Task<GetIndexUsageResult> GetIndexUsage(
         CamusClient camus,
         McpConfig config,
-        [Description("Database name.")] string database,
+        [Description(DatabaseDescription), DefaultValue(null)] string? database,
         [Description("Optional table name. Omitted: every index of every table in the database.")] string? table = null,
         CancellationToken ct = default)
     {
-        IdentifierValidator.Validate(database, "database");
+        database = RequiredDatabase(camus, database);
         string sql = "SHOW INDEX USAGE";
         if (!string.IsNullOrEmpty(table))
         {
@@ -733,6 +745,15 @@ public sealed class CamusDbTools
     // -------------------------------------------------------------------------
     // Private helpers
     // -------------------------------------------------------------------------
+
+    /// <summary>
+    /// The database of a tool that cannot run without one: the <paramref name="database"/> argument, or
+    /// the default database when the argument is missing or empty (see
+    /// <see cref="McpConfig.RequireDatabase"/>). The name is validated, because some tools put it in the
+    /// SQL text (<c>SHOW BRANCHES FROM &lt;database&gt;</c>).
+    /// </summary>
+    private static string RequiredDatabase(CamusClient camus, string? database) =>
+        IdentifierValidator.Validate(camus.Config.RequireDatabase(database), "database");
 
     private static Task<QueryResult> QueryDiagnosticAsync(
         CamusClient camus, McpConfig config, string? database, string sql, CancellationToken ct) =>

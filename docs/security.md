@@ -13,7 +13,9 @@ do.
 3. The password or token is in the MCP client's configuration file, for example
    `claude_desktop_config.json` or `.mcp.json`. Keep that file secret. Or use a short-lived
    `CAMUS_MCP_ACCESS_TOKEN` in place of a password.
-4. Set `CAMUS_MCP_DEFAULT_DATABASE` to a database that the assistant is permitted to change.
+4. `CAMUS_MCP_DEFAULT_DATABASE` does not limit the assistant. It only sets the database for a call
+   that names none. A call can name any database that the CamusDB user can reach. To limit the
+   databases, give the user grants on those databases only.
 
 ## How the read tools stay read-only
 
@@ -23,14 +25,21 @@ error code is `CADB0400`. This check is always on.
 
 The check does these steps:
 
-1. It removes the SQL comments (`-- …` and `/* … */`), so a comment cannot hide the first word.
-2. It removes the opening parentheses, so `(SELECT …) UNION SELECT …` counts as a `SELECT`.
-3. It reads the full first word and compares it to an allowed list, without regard to case:
+1. It skips white space, SQL comments (`-- …` and `/* … */`) and opening parentheses. So a comment
+   cannot hide the first word, and `(SELECT …) UNION SELECT …` counts as a `SELECT`.
+2. If the first word is `WITH`, it skips the `WITH` clause and reads the word after the clause:
+   - The clause is a list of named queries in parentheses (**common table expressions**). CamusDB
+     accepts only a query there, so these parts cannot write.
+   - The statement after the clause can write, for example `WITH s AS (…) DELETE …`.
+   - To find the end of each parenthesis, the check reads string literals, quoted names,
+     dollar-quoted text and comments as the CamusDB lexer reads them.
+   - If the check cannot read the clause, it refuses the statement.
+3. It reads the full word and compares it to an allowed list, without regard to case:
 
-   | Tool | Allowed first words |
+   | Tool | Allowed words |
    | --- | --- |
-   | `select_query` | `SELECT`, `SHOW`, `DESCRIBE`, `DESC` |
-   | `explain_query` | `EXPLAIN`, `SELECT` |
+   | `select_query` | `SELECT`, `SHOW`, `DESCRIBE`, `DESC`, or `WITH` and then `SELECT` |
+   | `explain_query` | `EXPLAIN`, `SELECT`, or `WITH` and then `SELECT` |
 
    A longer word, for example `SELECTED`, does not match.
 4. It refuses a call to `nextval()` or `setval()`. These functions change a sequence, so they write.
@@ -44,7 +53,7 @@ Steps 4 and 5 search the text with and without comments. A string that contains 
 causes a refusal. This is the safe direction.
 
 `CamusDB.Mcp.Tests/TestStatementGuard.cs` tests the check, with cases such as
-`/* SELECT */ INSERT …`.
+`/* SELECT */ INSERT …` and `WITH s AS (SELECT ')') UPDATE …`.
 
 ### Inline functions
 

@@ -151,7 +151,7 @@ public sealed class TestInlineFunctionTools
             CamusException ex = await Assert.ThrowsAsync<CamusException>(() => CamusDbTools.SelectQuery(
                 Camus, _fx.Config, Db, $"SELECT {function}(1) AS r", ct: CancellationToken.None));
             Assert.Equal("CADB0840", ex.Code);
-            Assert.Contains("[CADB0840]", ex.Message);
+            Assert.Contains("Hint:", ex.Message);
             Assert.Contains("retrying will not help", ex.Message);
         }
         finally

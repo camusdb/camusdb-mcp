@@ -10,6 +10,11 @@ There are two kinds of tests:
 - **Integration tests** call the tools against a real CamusDB server. If no server answers, they
   skip.
 
+The protocol tests (`TestMcpProtocol`) start the built server, `CamusDB.Mcp.dll`, with `dotnet`, and
+call the tools through the MCP protocol, as an MCP client does. They check the text of a failed
+call, the input schema of the tools, and that stdout carries only MCP messages. The tests of calls
+that the server refuses before CamusDB need no CamusDB server.
+
 ## Run the integration tests
 
 1. Start a CamusDB server.

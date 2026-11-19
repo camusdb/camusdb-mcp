@@ -196,4 +196,45 @@ public sealed class TestMcpConfig
         Assert.Equal("other", config.BuildConnectionString("other").Config["Database"]);
         Assert.Equal("app", config.BuildConnectionString("other").Config["User"]);
     }
+
+    // -------------------------------------------------------------------------
+    // Default database: a missing or empty argument falls back to it
+    // -------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void ResolveDatabase_MissingOrEmpty_UsesDefault(string? database)
+    {
+        McpConfig config = McpConfig.FromEnvironment(Env(("CAMUS_MCP_DEFAULT_DATABASE", "shop")));
+
+        Assert.Equal("shop", config.ResolveDatabase(database));
+        Assert.Equal("shop", config.RequireDatabase(database));
+        Assert.Equal("shop", config.BuildConnectionString(database).Config["Database"]);
+    }
+
+    [Fact]
+    public void ResolveDatabase_NamedDatabase_WinsOverDefault()
+    {
+        McpConfig config = McpConfig.FromEnvironment(Env(("CAMUS_MCP_DEFAULT_DATABASE", "shop")));
+
+        Assert.Equal("other", config.RequireDatabase("other"));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    public void RequireDatabase_NoDatabaseAndNoDefault_NamesBothFixes(string? database)
+    {
+        McpConfig config = McpConfig.FromEnvironment(Env());
+
+        Assert.Null(config.ResolveDatabase(database));
+        Assert.Equal("", config.BuildConnectionString(database).Config["Database"]);
+
+        CamusException ex = Assert.Throws<CamusException>(() => config.RequireDatabase(database));
+        Assert.Equal("CADB0400", ex.Code);
+        Assert.Contains("database argument", ex.Message);
+        Assert.Contains("CAMUS_MCP_DEFAULT_DATABASE", ex.Message);
+    }
 }

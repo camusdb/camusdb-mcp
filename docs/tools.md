@@ -3,8 +3,12 @@
 Each tool call opens a new connection and runs in its own transaction, which commits when the
 statement ends (**autocommit**). No tool keeps a transaction open between calls.
 
-Most tools take a `database` input. If a call does not give it, the tool uses
-`CAMUS_MCP_DEFAULT_DATABASE` (see [Configuration](configuration.md)).
+Most tools take a `database` input, and it is optional. If a call does not give it, or gives an
+empty string, the tool uses `CAMUS_MCP_DEFAULT_DATABASE`. See
+[Which database a tool uses](configuration.md#which-database-a-tool-uses).
+
+When a call fails, the result has `isError: true`, and its text tells the error code and the reason.
+See [Error codes](error-codes.md).
 
 ## Schema tools
 
@@ -55,8 +59,12 @@ in the result without a change to this server.
 
 | Tool | What it does |
 | --- | --- |
-| `select_query` | Runs a `SELECT`, `SHOW` or `DESCRIBE` statement. It returns at most `maxRows` rows. `maxRows` cannot be more than `CAMUS_MCP_MAX_ROWS`. `truncated: true` tells that more rows exist. |
-| `explain_query` | Shows how CamusDB will run a query (its **plan**). Set `mode` to `plan`, `logical`, `physical` or `analyze`. `analyze` runs the query and shows the real times. A statement without `EXPLAIN` gets it added. |
+| `select_query` | Runs a `SELECT`, `SHOW` or `DESCRIBE` statement. A `SELECT` can start with a `WITH` or `WITH RECURSIVE` clause. It returns at most `maxRows` rows. `maxRows` cannot be more than `CAMUS_MCP_MAX_ROWS`. `truncated: true` tells that more rows exist. |
+| `explain_query` | Shows how CamusDB will run a query (its **plan**). Set `mode` to `plan`, `logical`, `physical` or `analyze`. `analyze` runs the query and shows the real rows and times of each step. A statement without `EXPLAIN` gets it added. |
+
+In the result of `explain_query`, a parent step comes before its child steps. On current CamusDB
+versions, each row also has a `depth`: `0` for the root, and one more for each level down. A join
+can have two child steps, so use `depth` to draw the plan as a tree.
 
 The server refuses each statement that can change data before the statement goes to CamusDB. See
 [Security](security.md).
@@ -75,7 +83,8 @@ type:
 | Other number, with more than 15 significant digits | `NUMERIC`, exact |
 | Array of values of one JSON type | Array, for example for `WHERE id = ANY(@ids)` |
 
-A `NUMERIC` value in a result is a string, for example `"1.5"`. This keeps all 38 digits.
+A `NUMERIC` value in a result is a string, for example `"1.5"`. This keeps all 38 digits. An
+`INTERVAL` value in a result is ISO-8601 text, for example `"P1DT2H"` for 1 day and 2 hours.
 
 ## Tools that write
 

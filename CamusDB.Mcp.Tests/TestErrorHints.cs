@@ -24,6 +24,9 @@ public sealed class TestErrorHints
     [InlineData("CADB0517")]
     [InlineData("CADB0518")]
     [InlineData("CADB0519")]
+    [InlineData("CADB0560")]
+    [InlineData("CADB0561")]
+    [InlineData("CADB0562")]
     [InlineData("CADB0840")]
     [InlineData("CADB0845")]
     [InlineData("CADB0846")]
@@ -49,6 +52,17 @@ public sealed class TestErrorHints
         Assert.Contains("newer time", hint);
     }
 
+    [Theory]
+    [InlineData("CADB0560", "max_recursive_cte_iterations")]
+    [InlineData("CADB0561", "max_table_function_rows")]
+    [InlineData("CADB0562", "statement_timeout_ms")]
+    public void ErrorHint_StatementLimit_NamesSettingAndSaysNotToRetry(string code, string setting)
+    {
+        string hint = CamusClient.ErrorHint(code)!;
+        Assert.Contains(setting, hint);
+        Assert.Contains("retrying will not help", hint);
+    }
+
     [Fact]
     public void ErrorHint_CompileFailure_PointsToListFunctions()
     {
@@ -56,6 +70,46 @@ public sealed class TestErrorHints
     }
 
     private static CamusClient OfflineClient() => new(McpConfig.FromEnvironment(_ => null));
+
+    // -------------------------------------------------------------------------
+    // ToolErrorFilter: the text the agent reads for a failed call
+    // -------------------------------------------------------------------------
+
+    [Fact]
+    public void AgentMessage_CamusException_StartsWithCode()
+    {
+        Assert.Equal(
+            "CADB0400: select_query only accepts SELECT",
+            ToolErrorFilter.AgentMessage(new CamusException("CADB0400", "select_query only accepts SELECT")));
+    }
+
+    [Fact]
+    public void AgentMessage_ArgumentBindingError_NamesTheArgument()
+    {
+        string? message = ToolErrorFilter.AgentMessage(new ArgumentException(
+            "The arguments dictionary is missing a value for the required parameter 'sql'.", "arguments"));
+        Assert.NotNull(message);
+        Assert.StartsWith("Invalid arguments: ", message);
+        Assert.Contains("'sql'", message);
+
+        Assert.StartsWith("Invalid arguments: ", ToolErrorFilter.AgentMessage(new System.Text.Json.JsonException("bad value")));
+    }
+
+    [Fact]
+    public void AgentMessage_OtherException_KeepsGenericText()
+    {
+        Assert.Null(ToolErrorFilter.AgentMessage(new InvalidOperationException("internal detail")));
+        Assert.Null(ToolErrorFilter.AgentMessage(new OperationCanceledException()));
+    }
+
+    [Fact]
+    public async Task Tool_WithoutDatabaseOrDefault_IsRefusedBeforeAnyStatement()
+    {
+        CamusException ex = await Assert.ThrowsAsync<CamusException>(() =>
+            CamusDbTools.ListTables(OfflineClient(), null, CancellationToken.None));
+        Assert.Equal("CADB0400", ex.Code);
+        Assert.Contains("CAMUS_MCP_DEFAULT_DATABASE", ex.Message);
+    }
 
     [Theory]
     [InlineData(null)]

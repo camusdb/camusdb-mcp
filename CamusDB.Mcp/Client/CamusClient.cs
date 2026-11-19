@@ -32,14 +32,18 @@ public sealed record QueryResult(IReadOnlyList<Dictionary<string, object?>> Rows
 /// (see <see cref="McpConfig"/>) and the client handles the login/token exchange itself: one login
 /// per credential set, cached process-wide, so the short-lived connections opened here do not each
 /// pay for a password verification. Errors that a retry does not fix (authentication, inline C#
-/// budgets and compiles, SnapshotTooOld) are re-thrown with the CamusDB error
-/// code and an actionable hint, since a bare "authentication failed" invites a pointless retry.
+/// budgets and compiles, SnapshotTooOld, and the statement limits: recursion, table function rows and
+/// the statement timeout) are re-thrown with an actionable hint, since a bare "authentication failed"
+/// invites a pointless retry.
 /// </summary>
 public sealed class CamusClient
 {
     private readonly McpConfig _config;
 
     public CamusClient(McpConfig config) => _config = config;
+
+    /// <summary>The configuration this client connects with, for the default database of a tool call.</summary>
+    public McpConfig Config => _config;
 
     private async Task<CamusConnection> OpenAsync(string? database, CancellationToken ct)
     {
@@ -50,9 +54,9 @@ public sealed class CamusClient
 
     /// <summary>
     /// Runs <paramref name="action"/>, re-throwing a <see cref="CamusException"/> that has a known
-    /// remediation (see <see cref="ErrorHint"/>) with its code and the hint folded into the message.
-    /// The code is preserved so callers can still branch on it; every other exception passes
-    /// through untouched.
+    /// remediation (see <see cref="ErrorHint"/>) with the hint added to the message. The code is
+    /// preserved so callers can still branch on it, and <see cref="Tools.ToolErrorFilter"/> puts it in
+    /// front of the message that the agent reads. Every other exception passes through untouched.
     /// </summary>
     private static async Task<T> WithErrorDiagnostics<T>(Func<Task<T>> action)
     {
@@ -62,15 +66,16 @@ public sealed class CamusClient
         }
         catch (CamusException ex) when (ErrorHint(ex.Code) is { } hint)
         {
-            throw new CamusException(ex.Code, $"{ex.Message} [{ex.Code}] {hint}");
+            throw new CamusException(ex.Code, $"{ex.Message} Hint: {hint}");
         }
     }
 
     /// <summary>
     /// Remediation hint for an error code that a retry of the same tool call does not fix, or null
     /// for any other code (which is left alone). The codes are the authentication errors, the
-    /// inline C# function and trigger errors a read or an insert can meet, and SnapshotTooOld.
-    /// Each hint says what has to change instead of a retry.
+    /// statement limits a read can meet (CADB0560-CADB0562), the inline C# function and trigger errors
+    /// a read or an insert can meet, and SnapshotTooOld. Each hint says what has to change instead of a
+    /// retry.
     /// </summary>
     public static string? ErrorHint(string code) => code switch
     {
@@ -89,6 +94,21 @@ public sealed class CamusClient
             "Credentials were sent over a plaintext connection where the server requires TLS. Use an " +
             "https:// endpoint, or run the server with --require-tls-when-auth-enabled false when the " +
             "plaintext hop stays inside the trust boundary.",
+        "CADB0560" =>
+            "A WITH RECURSIVE query went over max_recursive_cte_iterations (steps) or max_recursive_cte_rows " +
+            "(rows); the message names the setting. The same query fails again, so retrying will not help: add " +
+            "a condition that ends the recursion, use UNION in place of UNION ALL so a walk over a cycle ends, or " +
+            "put a LIMIT on a query that reads the CTE one time. An operator can raise the setting.",
+        "CADB0561" =>
+            "One read of a function in FROM (such as generate_series or jsonb_each) made more rows than " +
+            "max_table_function_rows allows. The count includes rows that a filter then drops. The same read " +
+            "fails again, so retrying will not help: narrow the arguments, or add a LIMIT that stops the read " +
+            "before the limit. An operator can raise the setting.",
+        "CADB0562" =>
+            "The statement ran longer than statement_timeout_ms, and the server stopped it. A write was rolled " +
+            "back. The same statement times out again, so retrying will not help: make it cheaper (a narrower " +
+            "WHERE, an indexed predicate, fewer rows; explain_query shows the plan) or split it. An operator " +
+            "can raise statement_timeout_ms, which is one value for the whole cluster.",
         "CADB0840" =>
             "A call of an inline C# function (or one fire of an inline trigger) went over its time, memory, " +
             "array or stack budget. The same arguments go over it again, so retrying will not help: call the " +
