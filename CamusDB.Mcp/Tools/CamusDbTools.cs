@@ -735,10 +735,10 @@ public sealed class CamusDbTools
         [Description("Optional database name, to see which extensions that database installed.")] string? database = null,
         CancellationToken ct = default)
     {
-        if (!string.IsNullOrEmpty(database))
-            IdentifierValidator.Validate(database, "database");
+        // A null, empty or white-space name counts as no name, as in McpConfig.ResolveDatabase.
+        string? name = string.IsNullOrWhiteSpace(database) ? null : IdentifierValidator.Validate(database, "database");
 
-        QueryResult result = await QueryDiagnosticAsync(camus, config, NullIfEmpty(database), "SHOW EXTENSIONS", ct).ConfigureAwait(false);
+        QueryResult result = await QueryDiagnosticAsync(camus, config, name, "SHOW EXTENSIONS", ct).ConfigureAwait(false);
         return new ListExtensionsResult([.. result.Rows], result.Truncated);
     }
 
@@ -758,8 +758,6 @@ public sealed class CamusDbTools
     private static Task<QueryResult> QueryDiagnosticAsync(
         CamusClient camus, McpConfig config, string? database, string sql, CancellationToken ct) =>
         camus.QueryAsync(database, sql, null, config.MaxRows, ct);
-
-    private static string? NullIfEmpty(string? value) => string.IsNullOrEmpty(value) ? null : value;
 
     private static string LikeClause(string? like) =>
         string.IsNullOrEmpty(like) ? "" : " LIKE " + QuoteLiteral(like, "like pattern");

@@ -471,6 +471,27 @@ public sealed class TestCamusDbToolsIntegration
         }
     }
 
+    /// <summary>
+    /// list_extensions treats an empty or white-space database as missing, like the other tools. It
+    /// used to reject a white-space name with CADB0400 "Empty database is not allowed.".
+    /// </summary>
+    [SkippableFact]
+    public async Task ListExtensions_EmptyOrWhiteSpaceDatabase_IsTreatedAsMissing()
+    {
+        _fx.SkipIfUnavailable();
+
+        McpConfig config = _fx.Config;
+        CancellationToken ct = CancellationToken.None;
+
+        string missing = JsonSerializer.Serialize(await CamusDbTools.ListExtensions(Camus, config, null, ct));
+
+        foreach (string database in new[] { "", " ", "\t" })
+        {
+            ListExtensionsResult result = await CamusDbTools.ListExtensions(Camus, config, database, ct);
+            Assert.Equal(missing, JsonSerializer.Serialize(result));
+        }
+    }
+
     [SkippableFact]
     public async Task ExplainQuery_PlansLockingReadWithoutLocking()
     {
