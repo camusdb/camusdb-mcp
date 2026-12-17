@@ -24,8 +24,8 @@ These tools only read.
 | `list_sequences` | The sequences of a database. A **sequence** is a counter that gives numbers, for example for IDs. |
 | `list_branches` | The branches of a database. A **branch** is a copy of a database that you can change apart from the original. |
 | `list_ancestors` | The databases that a branch was copied from. The list is empty for a database that is not a branch. |
-| `list_indexes` | The indexes of a table. An index that CamusDB still builds is not listed. |
-| `get_table_schema` | The columns of a table: name, type, if it accepts `NULL`, and its default value. |
+| `list_indexes` | The indexes of a table, with their comments. An index that CamusDB still builds is not listed. |
+| `get_table_schema` | The columns of a table or view: name, type, if it accepts `NULL`, if it is in the primary key, and its default value. It does not give comments or other indexes: use `show_create` for the comments of the table and its columns, and `list_indexes` for the indexes and their comments. |
 | `list_functions` | The **inline functions** of a database: SQL functions with a C# body (`CREATE FUNCTION … LANGUAGE csharp`). The `state` column tells if the node compiled the function. |
 | `list_procedures` | The **stored procedures** of a database: code that `CALL` runs, and that can change data. `form` is `csharp` for a procedure with a C# body in SQL, or `extension`. No tool can call a procedure. |
 | `list_triggers` | The triggers of a database, or of one table with the `table` input. A **trigger** is code that runs when a row changes, and it can write to other tables. |
@@ -135,7 +135,7 @@ Accepted types:
 | `bytes`, `bytes(N)` | `blob` |
 | `date`, `datetime` | `timestamp` |
 | `uuid` | `guid` |
-| `array(T)`, for a type `T` above | |
+| `array(T)`, for a type `T` above other than `numeric` | |
 | `jsonb`: a JSON document. It cannot have `primary`, `unique` or `index`. | `json` |
 | `serial`: an `int64` that gets the next number on each insert | `bigserial` |
 

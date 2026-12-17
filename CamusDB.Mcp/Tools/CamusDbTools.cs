@@ -164,7 +164,7 @@ public sealed class CamusDbTools
     /// <summary>The type list shown to the client in the <c>create_table</c> descriptions and errors.</summary>
     internal const string AcceptedTypesDescription =
         "SQL type: oid, int64, int, smallint, float64, float32, numeric, string, string(N), bool, bytes, " +
-        "bytes(N), date, datetime, uuid, jsonb, array(T) for a scalar T other than jsonb, or serial. int holds " +
+        "bytes(N), date, datetime, uuid, jsonb, array(T) for a scalar T other than jsonb and numeric, or serial. int holds " +
         "only 32-bit values and smallint only 16-bit values: use int64 for larger numbers, such as ids and " +
         "counters. Aliases: object_id (oid); bigint (int64); integer (int); float, double precision (float64); real (float32); decimal (numeric); " +
         "varchar, char, text (string, also sized); boolean (bool); blob (bytes, also sized); timestamp " +
@@ -261,9 +261,12 @@ public sealed class CamusDbTools
         return new ListIndexesResult([.. result.Rows]);
     }
 
-    /// <summary>Returns the column schema for a table.</summary>
+    /// <summary>
+    /// Returns the columns of a table or view. SHOW COLUMNS has a fixed row shape with no comment, so the
+    /// description sends the agent to <c>show_create</c> and <c>list_indexes</c> for the rest.
+    /// </summary>
     [McpServerTool]
-    [Description("Get detailed schema for a table (column names, types, nullability, primary key, indexes, defaults).")]
+    [Description("Get the columns of a table or view: name, type, nullability, primary key, default and identity. It does not return comments or secondary indexes: use show_create for the table and column comments, and list_indexes for the indexes and their comments.")]
     public static async Task<GetTableSchemaResult> GetTableSchema(
         CamusClient camus,
         [Description(DatabaseDescription), DefaultValue(null)] string? database,
@@ -517,7 +520,7 @@ public sealed class CamusDbTools
 
     /// <summary>Creates a new table from a typed column definition list.</summary>
     [McpServerTool]
-    [Description("Create a new table. Columns are specified as a typed list; identifiers and types are validated before SQL composition. Accepted types: oid, int64, int (32-bit range), smallint (16-bit range), float64, float32, numeric, string, string(N), bool, bytes, bytes(N), date, datetime, uuid, jsonb, array(T) for a scalar T, serial (an int64 identity column), and their SQL aliases.")]
+    [Description("Create a new table. Columns are specified as a typed list; identifiers and types are validated before SQL composition. Accepted types: oid, int64, int (32-bit range), smallint (16-bit range), float64, float32, numeric, string, string(N), bool, bytes, bytes(N), date, datetime, uuid, jsonb, array(T) for a scalar T other than jsonb and numeric, serial (an int64 identity column), and their SQL aliases.")]
     public static async Task<CreateTableResult> CreateTable(
         CamusClient camus,
         [Description(DatabaseDescription), DefaultValue(null)] string? database,
