@@ -7,6 +7,7 @@
  */
 
 using System.Text.Json;
+using CamusDB.Client;
 using CamusDB.Mcp.Client;
 using CamusDB.Mcp.Config;
 using CamusDB.Mcp.Tools;
@@ -461,13 +462,141 @@ public sealed class TestCamusDbToolsIntegration
             GetSettingsResult filtered = await CamusDbTools.GetSettings(Camus, config, "slow_query%", ct);
             Assert.All(filtered.Variables, r => Assert.StartsWith("slow_query", r["variable"]?.ToString()));
 
-            GetIndexUsageResult usage = await CamusDbTools.GetIndexUsage(Camus, config, Db, table, ct);
+            GetIndexUsageResult usage = await CamusDbTools.GetIndexUsage(Camus, config, Db, table, ct: ct);
             Assert.NotEmpty(usage.Indexes);
-            await CamusDbTools.GetIndexUsage(Camus, config, Db, null, ct);
+            await CamusDbTools.GetIndexUsage(Camus, config, Db, null, ct: ct);
         }
         finally
         {
             await DropTableAsync(table);
+        }
+    }
+
+    /// <summary>
+    /// SHOW CLUSTER INDEX USAGE is newer than the plain form (CamusDB 0.20.1), so an older server refuses it
+    /// and the test skips.
+    /// </summary>
+    [SkippableFact]
+    public async Task GetIndexUsage_Cluster_ReturnsRowsWithNode()
+    {
+        _fx.SkipIfUnavailable();
+
+        string table = await CreateKeyValueTableAsync();
+        try
+        {
+            GetIndexUsageResult usage;
+            try
+            {
+                usage = await CamusDbTools.GetIndexUsage(Camus, _fx.Config, Db, table, cluster: true, CancellationToken.None);
+            }
+            catch (CamusException ex) when (ex.Message.Contains("Expected: SHOW", StringComparison.Ordinal) || ex.Message.Contains("syntax", StringComparison.OrdinalIgnoreCase))
+            {
+                Skip.If(true, $"The server has no SHOW CLUSTER INDEX USAGE: {ex.Message}");
+                return;
+            }
+
+            Assert.NotEmpty(usage.Indexes);
+            Assert.All(usage.Indexes, r => Assert.True(r.ContainsKey("node") && r.ContainsKey("counting") && r.ContainsKey("error")));
+        }
+        finally
+        {
+            await DropTableAsync(table);
+        }
+    }
+
+    /// <summary>
+    /// An idle transaction that wrote a row holds its lock and runs no statement, so only
+    /// list_transactions shows it.
+    /// </summary>
+    [SkippableFact]
+    public async Task ListTransactions_ReturnsIdleTransactionThatHoldsRows()
+    {
+        _fx.SkipIfUnavailable();
+
+        string table = await CreateKeyValueTableAsync();
+        try
+        {
+            await using CamusConnection connection = new(_fx.Config.BuildConnectionString(Db));
+            await connection.OpenAsync();
+            CamusTransaction transaction = await connection.BeginTransactionAsync();
+            try
+            {
+                using CamusCommand insert = connection.CreateCamusCommand($"INSERT INTO {table} (k, n) VALUES ('c', 3)");
+                insert.Transaction = transaction;
+                await insert.ExecuteNonQueryAsync();
+
+                foreach (bool cluster in new[] { false, true })
+                {
+                    ListTransactionsResult open = await CamusDbTools.ListTransactions(Camus, _fx.Config, cluster, CancellationToken.None);
+                    Dictionary<string, object?> row = Assert.Single(
+                        open.Transactions, r => (r["last_sql"] as string)?.Contains(table, StringComparison.Ordinal) == true);
+                    Assert.Equal("idle", row["state"]);
+                    Assert.True(Convert.ToInt64(row["modified_keys"]) > 0);
+                }
+            }
+            finally
+            {
+                await transaction.RollbackAsync();
+            }
+
+            ListTransactionsResult after = await CamusDbTools.ListTransactions(Camus, _fx.Config, ct: CancellationToken.None);
+            Assert.DoesNotContain(after.Transactions, r => (r["last_sql"] as string)?.Contains(table, StringComparison.Ordinal) == true);
+        }
+        finally
+        {
+            await DropTableAsync(table);
+        }
+    }
+
+    /// <summary>
+    /// A user with only the MONITOR privilege can read SHOW VARIABLES and not SHOW CLUSTER SETTINGS.
+    /// get_settings must return the variables, and say why the overrides are missing. The test needs a
+    /// server with authentication on, and a configured user that is a superuser.
+    /// </summary>
+    [SkippableFact]
+    public async Task GetSettings_MonitorUser_ReturnsVariablesWithoutOverrides()
+    {
+        _fx.SkipIfUnavailable();
+        Skip.If(_fx.Config.User is null, "The test needs a server with authentication on (CAMUS_MCP_USER).");
+
+        string user = "mcp_mon_" + Guid.NewGuid().ToString("N")[..12];
+        string password = "Mcp-" + Guid.NewGuid().ToString("N");
+        CancellationToken ct = CancellationToken.None;
+        try
+        {
+            await Camus.ExecuteNonQueryAsync(Db, $"CREATE USER {user} IDENTIFIED BY '{password}'", null, ct);
+            await Camus.ExecuteNonQueryAsync(Db, $"GRANT MONITOR ON *.* TO {user}", null, ct);
+
+            CamusClient monitor = new(new McpConfig
+            {
+                BaseConnectionString = _fx.Config.BaseConnectionString,
+                DefaultDatabase = Db,
+                User = user,
+                Password = password,
+            });
+
+            GetSettingsResult settings;
+            try
+            {
+                settings = await CamusDbTools.GetSettings(monitor, _fx.Config, "slow_query%", ct);
+            }
+            catch (CamusException ex) when (ex.Code == "CADB0517")
+            {
+                Skip.If(true, "The server is older than 0.20.1, where MONITOR does not cover SHOW VARIABLES.");
+                return;
+            }
+
+            Assert.NotEmpty(settings.Variables);
+            Assert.Null(settings.ClusterOverrides);
+            Assert.Contains("CADB0517", settings.ClusterOverridesError);
+
+            GetSettingsResult asSuperuser = await CamusDbTools.GetSettings(Camus, _fx.Config, "slow_query%", ct);
+            Assert.NotNull(asSuperuser.ClusterOverrides);
+            Assert.Null(asSuperuser.ClusterOverridesError);
+        }
+        finally
+        {
+            try { await Camus.ExecuteNonQueryAsync(Db, $"DROP USER {user}", null, ct); } catch { }
         }
     }
 
@@ -585,6 +714,139 @@ public sealed class TestCamusDbToolsIntegration
                 Camus, _fx.Config, Db, $"SELECT id, amount FROM {table} ORDER BY id", null, null, CancellationToken.None);
 
             Assert.Equal([wide, "1.5", "42"], selected.Rows.Select(r => r["amount"]).ToArray());
+        }
+        finally
+        {
+            await DropTableAsync(table);
+        }
+    }
+
+    /// <summary>
+    /// A JSON object used to be stored as NULL while insert_rows reported a success. It must be stored as
+    /// a document, and a column that cannot hold a document must give an error and no row.
+    /// </summary>
+    [SkippableFact]
+    public async Task Jsonb_ObjectRoundTrips_AndIsNeverStoredAsNull()
+    {
+        _fx.SkipIfUnavailable();
+
+        string table = UniqueTableName();
+        CancellationToken ct = CancellationToken.None;
+        try
+        {
+            await CamusDbTools.CreateTable(
+                Camus, Db, table,
+                [
+                    new ColumnDefinition { Name = "id", Type = "bigint", Primary = true },
+                    new ColumnDefinition { Name = "doc", Type = "jsonb" },
+                    new ColumnDefinition { Name = "note", Type = "text" },
+                ],
+                ct: ct);
+
+            JsonElement document = JsonDocument.Parse("{\"kind\": \"login\", \"n\": 12345678901234567890.5}").RootElement.Clone();
+            InsertRowsResult inserted = await CamusDbTools.InsertRows(
+                Camus, Db, table,
+                [
+                    new() { ["id"] = Json(1), ["doc"] = document },
+                    new() { ["id"] = Json(2), ["doc"] = Json("[1, {\"a\": 2}]") },
+                ],
+                ct: ct);
+            Assert.Equal(2, inserted.Inserted);
+
+            SelectQueryResult found = await CamusDbTools.SelectQuery(
+                Camus, _fx.Config, Db, $"SELECT id, doc FROM {table} WHERE doc @> @part",
+                new() { ["@part"] = JsonDocument.Parse("{\"kind\": \"login\"}").RootElement.Clone() }, ct: ct);
+            Dictionary<string, object?> row = Assert.Single(found.Rows);
+            Assert.Contains("12345678901234567890.5", row["doc"] as string);
+
+            await Assert.ThrowsAsync<CamusException>(() => CamusDbTools.InsertRows(
+                Camus, Db, table, [new() { ["id"] = Json(3), ["note"] = document }], ct: ct));
+
+            SelectQueryResult all = await CamusDbTools.SelectQuery(Camus, _fx.Config, Db, $"SELECT id FROM {table}", ct: ct);
+            Assert.Equal(2, all.RowCount);
+        }
+        finally
+        {
+            await DropTableAsync(table);
+        }
+    }
+
+    /// <summary>
+    /// A row with a column that the first row does not have is refused before the first chunk of 500 rows,
+    /// so the call stores nothing. A row that leaves out a column of the first row stores NULL there.
+    /// </summary>
+    [SkippableFact]
+    public async Task InsertRows_ChecksTheColumnsOfEveryRowBeforeTheFirstChunk()
+    {
+        _fx.SkipIfUnavailable();
+
+        string table = UniqueTableName();
+        CancellationToken ct = CancellationToken.None;
+        try
+        {
+            await CamusDbTools.CreateTable(
+                Camus, Db, table,
+                [
+                    new ColumnDefinition { Name = "id", Type = "int64", Primary = true },
+                    new ColumnDefinition { Name = "n", Type = "int64", Default = "7" },
+                ],
+                ct: ct);
+
+            List<Dictionary<string, JsonElement>> rows = [.. Enumerable.Range(1, 600)
+                .Select(i => new Dictionary<string, JsonElement> { ["id"] = Json(i) })];
+            rows[^1]["n"] = Json(1);
+
+            CamusException ex = await Assert.ThrowsAsync<CamusException>(() =>
+                CamusDbTools.InsertRows(Camus, Db, table, rows, ct: ct));
+            Assert.Contains("Row 600", ex.Message);
+            Assert.Contains("'n'", ex.Message);
+
+            SelectQueryResult none = await CamusDbTools.SelectQuery(Camus, _fx.Config, Db, $"SELECT id FROM {table}", ct: ct);
+            Assert.Equal(0, none.RowCount);
+
+            await CamusDbTools.InsertRows(
+                Camus, Db, table,
+                [new() { ["id"] = Json(1), ["n"] = Json(5) }, new() { ["id"] = Json(2) }], ct: ct);
+            SelectQueryResult stored = await CamusDbTools.SelectQuery(
+                Camus, _fx.Config, Db, $"SELECT n FROM {table} ORDER BY id", ct: ct);
+            Assert.Equal([5L, null], stored.Rows.Select(r => r["n"]));
+        }
+        finally
+        {
+            await DropTableAsync(table);
+        }
+    }
+
+    /// <summary>The names int64 and bigint hold 64-bit values, and int, integer and smallint do not.</summary>
+    [SkippableTheory]
+    [InlineData("int64", true)]
+    [InlineData("bigint", true)]
+    [InlineData("int", false)]
+    [InlineData("integer", false)]
+    [InlineData("smallint", false)]
+    public async Task CreateTable_IntegerTypes_HaveTheDocumentedRange(string type, bool holds64Bits)
+    {
+        _fx.SkipIfUnavailable();
+
+        string table = UniqueTableName();
+        CancellationToken ct = CancellationToken.None;
+        try
+        {
+            await CamusDbTools.CreateTable(
+                Camus, Db, table,
+                [
+                    new ColumnDefinition { Name = "id", Type = "int64", Primary = true },
+                    new ColumnDefinition { Name = "v", Type = type },
+                ],
+                ct: ct);
+
+            Task<InsertRowsResult> Insert() => CamusDbTools.InsertRows(
+                Camus, Db, table, [new() { ["id"] = Json(1), ["v"] = Json(3_000_000_000L) }], ct: ct);
+
+            if (holds64Bits)
+                Assert.Equal(1, (await Insert()).Inserted);
+            else
+                Assert.Equal("CADB0420", (await Assert.ThrowsAsync<CamusException>(Insert)).Code);
         }
         finally
         {

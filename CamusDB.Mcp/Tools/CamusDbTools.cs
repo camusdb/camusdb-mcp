@@ -45,6 +45,12 @@ public sealed record ListSequencesResult(Dictionary<string, object?>[] Sequences
 /// <summary>Result of <c>list_functions</c>: one row per inline function in a database.</summary>
 public sealed record ListFunctionsResult(Dictionary<string, object?>[] Functions);
 
+/// <summary>
+/// Result of <c>list_procedures</c>: one row per procedure that <c>CALL</c> can run in a database, in the
+/// inline C# form and in the extension form.
+/// </summary>
+public sealed record ListProceduresResult(Dictionary<string, object?>[] Procedures);
+
 /// <summary>Result of <c>list_triggers</c>: one row per trigger (inline or extension form) in a database.</summary>
 public sealed record ListTriggersResult(Dictionary<string, object?>[] Triggers);
 
@@ -90,6 +96,9 @@ public sealed record GetIndexUsageResult(Dictionary<string, object?>[] Indexes, 
 /// <summary>Result of <c>list_running_queries</c>: one row per statement that runs now.</summary>
 public sealed record ListRunningQueriesResult(Dictionary<string, object?>[] Queries, bool Truncated);
 
+/// <summary>Result of <c>list_transactions</c>: one row per open explicit transaction.</summary>
+public sealed record ListTransactionsResult(Dictionary<string, object?>[] Transactions, bool Truncated);
+
 /// <summary>Result of <c>list_connections</c>: one row per open client or peer connection.</summary>
 public sealed record ListConnectionsResult(Dictionary<string, object?>[] Connections, bool Truncated);
 
@@ -98,10 +107,14 @@ public sealed record GetEngineStatsResult(Dictionary<string, object?>[] Stats, b
 
 /// <summary>
 /// Result of <c>get_settings</c>: the effective configuration of the node that answers, and the
-/// cluster settings that a <c>SET CLUSTER SETTING</c> changed.
+/// cluster settings that a <c>SET CLUSTER SETTING</c> changed. <c>ClusterOverrides</c> is null when the
+/// user can read the variables but not the overrides, and <c>ClusterOverridesError</c> then says why.
 /// </summary>
 public sealed record GetSettingsResult(
-    Dictionary<string, object?>[] Variables, Dictionary<string, object?>[] ClusterOverrides, bool Truncated);
+    Dictionary<string, object?>[] Variables,
+    Dictionary<string, object?>[]? ClusterOverrides,
+    bool Truncated,
+    string? ClusterOverridesError = null);
 
 /// <summary>Result of <c>list_extensions</c>: one row per extension build the node loaded.</summary>
 public sealed record ListExtensionsResult(Dictionary<string, object?>[] Extensions, bool Truncated);
@@ -150,10 +163,13 @@ public sealed class CamusDbTools
 {
     /// <summary>The type list shown to the client in the <c>create_table</c> descriptions and errors.</summary>
     internal const string AcceptedTypesDescription =
-        "SQL type: oid, int64, float64, float32, numeric, string, string(N), bool, bytes, bytes(N), date, " +
-        "datetime, uuid, array(T) for a scalar T, or serial. Aliases: object_id; int, smallint; float, real; " +
-        "decimal; varchar, char, text (also sized); boolean; blob (also sized); timestamp; guid; bigserial. " +
-        "numeric has a fixed precision of 38 and scale of 9 and takes no (p, s) arguments.";
+        "SQL type: oid, int64, int, smallint, float64, float32, numeric, string, string(N), bool, bytes, " +
+        "bytes(N), date, datetime, uuid, jsonb, array(T) for a scalar T other than jsonb, or serial. int holds " +
+        "only 32-bit values and smallint only 16-bit values: use int64 for larger numbers, such as ids and " +
+        "counters. Aliases: object_id (oid); bigint (int64); integer (int); float, double precision (float64); real (float32); decimal (numeric); " +
+        "varchar, char, text (string, also sized); boolean (bool); blob (bytes, also sized); timestamp " +
+        "(datetime); guid (uuid); json (jsonb); bigserial (serial). numeric has a fixed precision of 38 and " +
+        "scale of 9 and takes no (p, s) arguments. A jsonb column cannot be a primary key, unique or indexed here.";
 
     /// <summary>
     /// Added to the description of each <c>database</c> argument. The argument is optional for the
@@ -164,18 +180,21 @@ public sealed class CamusDbTools
         " Omit it, or pass an empty string, to use the default database of the MCP server " +
         "(CAMUS_MCP_DEFAULT_DATABASE); with no default, the call fails.";
 
-    private const string DatabaseDescription = "Database name." + DefaultDatabaseNote;
+    private const string DatabaseDescription =
+        "Database name, or database@edition (such as shop@v2) to use one schema edition." + DefaultDatabaseNote;
 
-    // Mirrors field_type in the CamusDB grammar (plus the SERIAL / BIGSERIAL shorthand), so a type
+    // Mirrors the column types of the CamusDB grammar: field_type, and the types that the grammar reads
+    // as plain words (BIGINT, JSONB / JSON, and the SERIAL / BIGSERIAL shorthand). So a type
     // the server would parse is accepted here and anything else is refused before SQL composition.
     // The type text is interpolated into the CREATE TABLE statement, so this match is also what keeps
     // it from carrying anything but a type.
     private const string ScalarTypePattern =
-        "oid|object_id|int64|int|smallint|float64|float32|float|real|bool|boolean|date|datetime|timestamp|" +
+        "oid|object_id|int64|bigint|int|integer|smallint|float64|double\\s+precision|float32|float|real|" +
+        "bool|boolean|date|datetime|timestamp|" +
         "uuid|guid|numeric|decimal|(?:string|varchar|char|text|bytes|blob)(?:\\s*\\(\\s*\\d+\\s*\\))?";
 
     private static readonly Regex ColumnTypeRegex = new(
-        $"^(?:(?:{ScalarTypePattern})|array\\s*\\(\\s*(?:{ScalarTypePattern})\\s*\\)|serial|bigserial)\\z",
+        $"^(?:(?:{ScalarTypePattern})|array\\s*\\(\\s*(?:{ScalarTypePattern})\\s*\\)|jsonb|json|serial|bigserial)\\z",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     // -------------------------------------------------------------------------
@@ -223,7 +242,7 @@ public sealed class CamusDbTools
         CancellationToken ct)
     {
         database = RequiredDatabase(camus, database);
-        QueryResult result = await camus.QueryAsync(database, $"SHOW BRANCHES FROM {database}", null, 0, ct).ConfigureAwait(false);
+        QueryResult result = await camus.QueryAsync(database, $"SHOW BRANCHES FROM {IdentifierValidator.WithoutEdition(database)}", null, 0, ct).ConfigureAwait(false);
         return new ListBranchesResult([.. result.Rows.Select(BranchToRow)]);
     }
 
@@ -266,7 +285,7 @@ public sealed class CamusDbTools
         CancellationToken ct)
     {
         database = RequiredDatabase(camus, database);
-        QueryResult result = await camus.QueryAsync(database, $"SHOW ANCESTORS FROM {database}", null, 0, ct).ConfigureAwait(false);
+        QueryResult result = await camus.QueryAsync(database, $"SHOW ANCESTORS FROM {IdentifierValidator.WithoutEdition(database)}", null, 0, ct).ConfigureAwait(false);
         return new ListAncestorsResult([.. result.Rows.Select(AncestorToRow)]);
     }
 
@@ -315,6 +334,19 @@ public sealed class CamusDbTools
         return new ListFunctionsResult([.. result.Rows]);
     }
 
+    /// <summary>Lists the stored procedures of a database.</summary>
+    [McpServerTool]
+    [Description("List the stored procedures of a database (SHOW PROCEDURES): name, arguments, form ('csharp' for an inline C# body, or 'extension'), extension, owner, generation (how many times the procedure was replaced), source_sha256, rule_revision, created_at and state. The state is the view of the node that answers: 'not compiled', 'compiled', or 'failed: <reason>'. A procedure can change data, and the SQL of an inline procedure runs with the rights of its owner; no tool of this server can CALL one. For a procedure of an extension, only name, form and extension have a value. Use show_create with kind 'procedure' for the body. Requires SELECT or CREATE on the database.")]
+    public static async Task<ListProceduresResult> ListProcedures(
+        CamusClient camus,
+        [Description(DatabaseDescription), DefaultValue(null)] string? database,
+        CancellationToken ct)
+    {
+        database = RequiredDatabase(camus, database);
+        QueryResult result = await camus.QueryAsync(database, "SHOW PROCEDURES", null, 0, ct).ConfigureAwait(false);
+        return new ListProceduresResult([.. result.Rows]);
+    }
+
     /// <summary>Lists the triggers of a database, or of one table.</summary>
     [McpServerTool]
     [Description("List the row triggers of a database (SHOW TRIGGERS), or of one table (SHOW TRIGGERS ON table): name, table, timing (BEFORE or AFTER), events, form ('csharp' for an inline body, or the extension form with type_name and extension), owner, source_sha256 and created_at. A trigger fires on insert_rows and can write to other tables in the same transaction, so check the triggers of a table before you insert into it. Use show_create with kind 'trigger' and the table for the body. Requires SELECT or ALTER on the database.")]
@@ -337,14 +369,14 @@ public sealed class CamusDbTools
         return new ListTriggersResult([.. result.Rows]);
     }
 
-    /// <summary>Returns the DDL statement that recreates a table, view, materialized view, sequence, function or trigger.</summary>
+    /// <summary>Returns the DDL statement that recreates a table, view, materialized view, sequence, function, procedure or trigger.</summary>
     [McpServerTool]
-    [Description("Get the DDL statement that recreates an object (SHOW CREATE TABLE / VIEW / MATERIALIZED VIEW / SEQUENCE / FUNCTION / TRIGGER). Kind is 'table' (default), 'view', 'materialized_view', 'sequence', 'function' (an inline C# function, with its body) or 'trigger' (with its body or its EXTERNAL NAME; needs table).")]
+    [Description("Get the DDL statement that recreates an object (SHOW CREATE TABLE / VIEW / MATERIALIZED VIEW / SEQUENCE / FUNCTION / PROCEDURE / TRIGGER). Kind is 'table' (default), 'view', 'materialized_view', 'sequence', 'function' or 'procedure' (an inline C# function or procedure, with its body) or 'trigger' (with its body or its EXTERNAL NAME; needs table).")]
     public static async Task<ShowCreateResult> ShowCreate(
         CamusClient camus,
         [Description(DatabaseDescription), DefaultValue(null)] string? database,
         [Description("Object name.")] string name,
-        [Description("Object kind: 'table' (default), 'view', 'materialized_view', 'sequence', 'function' or 'trigger'.")] string? kind = null,
+        [Description("Object kind: 'table' (default), 'view', 'materialized_view', 'sequence', 'function', 'procedure' or 'trigger'.")] string? kind = null,
         [Description("Tables only: if true, omits the secondary indexes (SHOW CREATE TABLE ... WITHOUT INDEXES). The primary key is always included.")] bool withoutIndexes = false,
         [Description("Triggers only (required for kind 'trigger'): the table the trigger is on (SHOW CREATE TRIGGER name ON table).")] string? table = null,
         CancellationToken ct = default)
@@ -359,9 +391,10 @@ public sealed class CamusDbTools
             "materialized_view" or "materialized view" => $"SHOW CREATE MATERIALIZED VIEW {name}",
             "sequence" => $"SHOW CREATE SEQUENCE {name}",
             "function" => $"SHOW CREATE FUNCTION {name}",
+            "procedure" => $"SHOW CREATE PROCEDURE {name}",
             "trigger" => $"SHOW CREATE TRIGGER {name} ON {ValidatedTriggerTable(table)}",
             _ => throw new CamusException("CADB0400",
-                $"Unknown object kind '{kind}'. Accepted: table, view, materialized_view, sequence, function, trigger."),
+                $"Unknown object kind '{kind}'. Accepted: table, view, materialized_view, sequence, function, procedure, trigger."),
         };
 
         QueryResult result = await camus.QueryAsync(database, sql, null, 0, ct).ConfigureAwait(false);
@@ -411,13 +444,13 @@ public sealed class CamusDbTools
 
     /// <summary>Executes a read-only SELECT or SHOW statement.</summary>
     [McpServerTool]
-    [Description("Execute a SELECT, SHOW or DESCRIBE statement, including UNION / INTERSECT / EXCEPT [ALL] set operations and WITH [RECURSIVE] queries (common table expressions). Mutating statements (INSERT, UPDATE, DELETE, DROP, CREATE, also after a WITH clause) and row-locking reads (SELECT ... FOR UPDATE) are rejected before execution. Results are capped at max_rows (default 1000). NUMERIC values are returned as their exact decimal text, and INTERVAL values as ISO-8601 text such as 'P1DT2H'. Parameters may be JSON scalars or arrays of scalars (bound as array parameters).")]
+    [Description("Execute a SELECT, SHOW or DESCRIBE statement, including UNION / INTERSECT / EXCEPT [ALL] set operations and WITH [RECURSIVE] queries (common table expressions). Mutating statements (INSERT, UPDATE, DELETE, DROP, CREATE, also after a WITH clause) and row-locking reads (SELECT ... FOR UPDATE) are rejected before execution. Results are capped at max_rows (default 1000). NUMERIC values are returned as their exact decimal text, and INTERVAL values as ISO-8601 text such as 'P1DT2H'. Parameters may be JSON scalars, arrays of scalars (bound as array parameters) or objects (bound as jsonb documents).")]
     public static async Task<SelectQueryResult> SelectQuery(
         CamusClient camus,
         McpConfig config,
-        [Description("Database name. Omit it, or pass an empty string, to use the default database of the MCP server (CAMUS_MCP_DEFAULT_DATABASE). With no default, only statements that need no database run, such as SHOW DATABASES."), DefaultValue(null)] string? database,
+        [Description("Database name, or database@edition (such as shop@v2) to use one schema edition. Omit it, or pass an empty string, to use the default database of the MCP server (CAMUS_MCP_DEFAULT_DATABASE). With no default, only statements that need no database run, such as SHOW DATABASES."), DefaultValue(null)] string? database,
         [Description("SQL SELECT (optionally after a WITH clause), SHOW or DESCRIBE statement to execute.")] string sql,
-        [Description("Named parameters referenced in the SQL with @name placeholders. Values are JSON scalars or arrays of scalars. A number with more than 15 significant digits binds as an exact NUMERIC.")] Dictionary<string, JsonElement>? parameters = null,
+        [Description("Named parameters referenced in the SQL with @name placeholders. Values are JSON scalars, arrays of scalars, or objects (bound as jsonb). A number with more than 15 significant digits binds as an exact NUMERIC.")] Dictionary<string, JsonElement>? parameters = null,
         [Description("Maximum rows to return (default 1000, hard cap).")] int? maxRows = null,
         CancellationToken ct = default)
     {
@@ -484,7 +517,7 @@ public sealed class CamusDbTools
 
     /// <summary>Creates a new table from a typed column definition list.</summary>
     [McpServerTool]
-    [Description("Create a new table. Columns are specified as a typed list; identifiers and types are validated before SQL composition. Accepted types: oid, int64, float64, float32, numeric, string, string(N), bool, bytes, bytes(N), date, datetime, uuid, array(T) for a scalar T, serial (an int64 identity column), and their SQL aliases.")]
+    [Description("Create a new table. Columns are specified as a typed list; identifiers and types are validated before SQL composition. Accepted types: oid, int64, int (32-bit range), smallint (16-bit range), float64, float32, numeric, string, string(N), bool, bytes, bytes(N), date, datetime, uuid, jsonb, array(T) for a scalar T, serial (an int64 identity column), and their SQL aliases.")]
     public static async Task<CreateTableResult> CreateTable(
         CamusClient camus,
         [Description(DatabaseDescription), DefaultValue(null)] string? database,
@@ -559,7 +592,7 @@ public sealed class CamusDbTools
         CamusClient camus,
         [Description(DatabaseDescription), DefaultValue(null)] string? database,
         [Description("Table name.")] string table,
-        [Description("Rows to insert. Each row is an object mapping column names to values (string, number, bool, or null).")] IReadOnlyList<Dictionary<string, JsonElement>> rows,
+        [Description("Rows to insert. The first row sets the columns of the insert: a later row with another column is refused, and a column that a later row leaves out is written as NULL, not as its default. Each row is an object mapping column names to values (string, number, bool, null, an array of scalars for an array column, or an object for a jsonb column). For a jsonb document that is an array, pass its JSON text as one string.")] IReadOnlyList<Dictionary<string, JsonElement>> rows,
         [Description("What to do with a row whose unique key is already taken: 'error' (default), 'do_nothing' or 'upsert'. 'upsert' needs the UPDATE privilege as well as INSERT.")] string? onConflict = null,
         [Description("The columns of the unique index that decides a conflict (the arbiter), for example ['email']. Omitted: 'do_nothing' uses every unique index and 'upsert' uses the primary key. With 'upsert', every inserted column that is not listed here is updated.")] IReadOnlyList<string>? conflictColumns = null,
         [Description("Columns to return from each written row, or ['*'] for every column. The values are the stored values, so they include defaults such as gen_id(), sequence and serial values. Under 'upsert' an updated row returns its new values. Needs the SELECT privilege.")] IReadOnlyList<string>? returning = null,
@@ -580,10 +613,12 @@ public sealed class CamusDbTools
         if (rows == null || rows.Count == 0)
             return new InsertRowsResult(0, returningClause.Length > 0 ? [] : null);
 
-        // Use first row to get column names; validate all column names.
+        // The first row gives the column names; validate all column names, and check every row against
+        // them before the first chunk is sent, so a refused call stores nothing.
         string[] columns = [.. rows[0].Keys];
         foreach (string col in columns)
             IdentifierValidator.Validate(col, "column name");
+        AssertRowColumns(columns, rows);
 
         // UPSERT INTO is the server's short form of ON CONFLICT (<primary key>) DO UPDATE, so it is
         // used when no arbiter is named; a named arbiter needs the explicit clause.
@@ -623,7 +658,7 @@ public sealed class CamusDbTools
 
     /// <summary>Returns the per-shape statement statistics of the node.</summary>
     [McpServerTool]
-    [Description("Get the statement statistics of the node that answers (SHOW STATEMENT STATS): one row per statement shape with calls, total_ms, min_ms and mean_ms, rows read and returned, full scans, spills, errors, retries and plan changes. Use it to find the statements that cost the most in total, not only the slow ones. Off by default: an operator turns it on with statement_stats_enabled. Requires a superuser when authentication is enabled. The totals are in memory and one node's view only.")]
+    [Description("Get the statement statistics of the node that answers (SHOW STATEMENT STATS): one row per statement shape with calls, total_ms, min_ms and mean_ms, rows read and returned, full scans, spills, errors, retries and plan changes. Use it to find the statements that cost the most in total, not only the slow ones. Off by default: an operator turns it on with statement_stats_enabled. Requires a superuser or the MONITOR privilege when authentication is enabled. The totals are in memory and one node's view only.")]
     public static async Task<GetStatementStatsResult> GetStatementStats(
         CamusClient camus,
         McpConfig config,
@@ -636,7 +671,7 @@ public sealed class CamusDbTools
 
     /// <summary>Returns the slow query log of the node.</summary>
     [McpServerTool]
-    [Description("Get the slow query log of the node that answers (SHOW SLOW QUERIES): statements that ran at or above slow_query_log_threshold_ms, newest first, with their duration, database and text. Off by default: an operator turns it on with slow_query_log_enabled. Requires a superuser when authentication is enabled. The log is in memory and one node's view only.")]
+    [Description("Get the slow query log of the node that answers (SHOW SLOW QUERIES): statements that ran at or above slow_query_log_threshold_ms, newest first, with their duration, database and text. Off by default: an operator turns it on with slow_query_log_enabled. Requires a superuser or the MONITOR privilege when authentication is enabled. The log is in memory and one node's view only.")]
     public static async Task<GetSlowQueriesResult> GetSlowQueries(
         CamusClient camus,
         McpConfig config,
@@ -649,16 +684,17 @@ public sealed class CamusDbTools
 
     /// <summary>Returns the read and write counters of the indexes in a database.</summary>
     [McpServerTool]
-    [Description("Get index usage counters (SHOW INDEX USAGE): for each index, how often statements read it (reads), how often a constraint check read it (constraint_reads), and how often writes maintained it (writes), since tracked_since. An index with reads = 0 and constraint_reads = 0 but writes > 0 over a long window is a candidate to drop; a unique index or primary key enforces a constraint and is not removable for that reason. Requires a superuser when authentication is enabled. The counters are in memory and one node's view only, so an index is unused only if it is unused on every node.")]
+    [Description("Get index usage counters (SHOW INDEX USAGE): for each index, how often statements read it (reads), how often a constraint check read it (constraint_reads), and how often writes maintained it (writes), since tracked_since. An index with reads = 0 and constraint_reads = 0 but writes > 0 over a long window is a candidate to drop; a unique index or primary key enforces a constraint and is not removable for that reason. Requires a superuser or the MONITOR privilege when authentication is enabled. The counters are in memory and one node's view only, so an index is unused only if it is unused on every node: set cluster = true (SHOW CLUSTER INDEX USAGE) for one row per index and node. In that form, do not call an index unused when a row has its error column set or counting = false.")]
     public static async Task<GetIndexUsageResult> GetIndexUsage(
         CamusClient camus,
         McpConfig config,
         [Description(DatabaseDescription), DefaultValue(null)] string? database,
         [Description("Optional table name. Omitted: every index of every table in the database.")] string? table = null,
+        [Description("If true, collects the counters from every node of the cluster.")] bool cluster = false,
         CancellationToken ct = default)
     {
         database = RequiredDatabase(camus, database);
-        string sql = "SHOW INDEX USAGE";
+        string sql = cluster ? "SHOW CLUSTER INDEX USAGE" : "SHOW INDEX USAGE";
         if (!string.IsNullOrEmpty(table))
         {
             IdentifierValidator.Validate(table, "table");
@@ -671,7 +707,7 @@ public sealed class CamusDbTools
 
     /// <summary>Lists the statements that run now.</summary>
     [McpServerTool]
-    [Description("List the statements that run now (SHOW QUERIES, or SHOW CLUSTER QUERIES with cluster = true), with their query_id, user, database, transaction, phase, elapsed_ms and text. A superuser sees every statement; another user sees only their own. In the cluster form, a node that does not answer gives one row with its error column set.")]
+    [Description("List the statements that run now (SHOW QUERIES, or SHOW CLUSTER QUERIES with cluster = true), with their query_id, user, database, transaction, phase, elapsed_ms and text. A superuser or a user with the MONITOR privilege sees every statement; another user sees only their own. A transaction that waits for its client runs no statement and is not listed here: use list_transactions. In the cluster form, a node that does not answer gives one row with its error column set.")]
     public static async Task<ListRunningQueriesResult> ListRunningQueries(
         CamusClient camus,
         McpConfig config,
@@ -684,9 +720,23 @@ public sealed class CamusDbTools
         return new ListRunningQueriesResult([.. result.Rows], result.Truncated);
     }
 
+    /// <summary>Lists the open explicit transactions.</summary>
+    [McpServerTool]
+    [Description("List the open explicit transactions (SHOW TRANSACTIONS, or SHOW CLUSTER TRANSACTIONS with cluster = true), oldest first: transaction_id, database, user, client_address, isolation, mode, age_ms, idle_ms, state ('idle', 'running', 'finalizing' or 'killing'), last_sql, modified_keys and holds_ddl_lock. Use it when a write or a schema change waits or fails with a conflict and list_running_queries does not show the cause: an idle transaction with modified_keys > 0 holds row locks, and one with holds_ddl_lock = true stops each schema change of its database. The transaction of an autocommit statement is not listed. This tool only reads; an operator ends a transaction with KILL TRANSACTION '<transaction_id>'. A superuser or a user with the MONITOR privilege sees every transaction; another user sees only their own. In the cluster form, a node that does not answer gives one row with its error column set.")]
+    public static async Task<ListTransactionsResult> ListTransactions(
+        CamusClient camus,
+        McpConfig config,
+        [Description("If true, collects the transactions from every node of the cluster.")] bool cluster = false,
+        CancellationToken ct = default)
+    {
+        string sql = cluster ? "SHOW CLUSTER TRANSACTIONS" : "SHOW TRANSACTIONS";
+        QueryResult result = await QueryDiagnosticAsync(camus, config, null, sql, ct).ConfigureAwait(false);
+        return new ListTransactionsResult([.. result.Rows], result.Truncated);
+    }
+
     /// <summary>Lists the open connections.</summary>
     [McpServerTool]
-    [Description("List the open client and peer connections (SHOW CONNECTIONS, or SHOW CLUSTER CONNECTIONS with cluster = true), with protocol, user, age_ms, idle_ms, requests and active_queries. A superuser sees every connection; another user sees only their own.")]
+    [Description("List the open client and peer connections (SHOW CONNECTIONS, or SHOW CLUSTER CONNECTIONS with cluster = true), with protocol, user, age_ms, idle_ms, requests and active_queries. A superuser or a user with the MONITOR privilege sees every connection; another user sees only their own.")]
     public static async Task<ListConnectionsResult> ListConnections(
         CamusClient camus,
         McpConfig config,
@@ -700,7 +750,7 @@ public sealed class CamusDbTools
 
     /// <summary>Returns the engine metrics of the node.</summary>
     [McpServerTool]
-    [Description("Get the engine metrics of the node that answers (SHOW ENGINE STATS): counters and latency distributions of the storage, Raft and execution layers. Two readings a short time apart show a rate. Requires a superuser when authentication is enabled.")]
+    [Description("Get the engine metrics of the node that answers (SHOW ENGINE STATS): counters and latency distributions of the storage, Raft and execution layers. Two readings a short time apart show a rate. Requires a superuser or the MONITOR privilege when authentication is enabled.")]
     public static async Task<GetEngineStatsResult> GetEngineStats(
         CamusClient camus,
         McpConfig config,
@@ -713,7 +763,7 @@ public sealed class CamusDbTools
 
     /// <summary>Returns the effective configuration of the node and the cluster setting overrides.</summary>
     [McpServerTool]
-    [Description("Get the server settings. 'variables' (SHOW VARIABLES) is the configuration the node that answers runs: one row per setting with its value, type, default, source (default, config, env, cli or cluster), mutability (runtime or restart) and scope (cluster or node); secrets are masked. 'clusterOverrides' (SHOW CLUSTER SETTINGS) lists only the settings that a SET CLUSTER SETTING changed for the whole cluster, so it is empty until someone changes one. This tool only reads settings. Requires a superuser when authentication is enabled.")]
+    [Description("Get the server settings. 'variables' (SHOW VARIABLES) is the configuration the node that answers runs: one row per setting with its value, type, default, source (default, config, env, cli or cluster), mutability (runtime or restart) and scope (cluster or node); secrets are masked. 'clusterOverrides' (SHOW CLUSTER SETTINGS) lists only the settings that a SET CLUSTER SETTING changed for the whole cluster, so it is empty until someone changes one. This tool only reads settings. When authentication is enabled, 'variables' requires a superuser or the MONITOR privilege, and 'clusterOverrides' requires a superuser: for another user it is absent, and 'clusterOverridesError' says why.")]
     public static async Task<GetSettingsResult> GetSettings(
         CamusClient camus,
         McpConfig config,
@@ -722,7 +772,21 @@ public sealed class CamusDbTools
     {
         string likeClause = LikeClause(like);
         QueryResult variables = await QueryDiagnosticAsync(camus, config, null, "SHOW VARIABLES" + likeClause, ct).ConfigureAwait(false);
-        QueryResult overrides = await QueryDiagnosticAsync(camus, config, null, "SHOW CLUSTER SETTINGS" + likeClause, ct).ConfigureAwait(false);
+
+        QueryResult overrides;
+        try
+        {
+            overrides = await QueryDiagnosticAsync(camus, config, null, "SHOW CLUSTER SETTINGS" + likeClause, ct).ConfigureAwait(false);
+        }
+        catch (CamusException ex) when (ex.Code == "CADB0517")
+        {
+            // The MONITOR privilege covers SHOW VARIABLES and not SHOW CLUSTER SETTINGS. The variables are
+            // still a useful answer, so a user with MONITOR gets them with the reason for the missing part.
+            return new GetSettingsResult([.. variables.Rows], null, variables.Truncated,
+                "CADB0517: SHOW CLUSTER SETTINGS requires a superuser. In variables, source = 'cluster' marks " +
+                "each setting that was changed for the whole cluster.");
+        }
+
         return new GetSettingsResult([.. variables.Rows], [.. overrides.Rows], variables.Truncated || overrides.Truncated);
     }
 
@@ -732,11 +796,11 @@ public sealed class CamusDbTools
     public static async Task<ListExtensionsResult> ListExtensions(
         CamusClient camus,
         McpConfig config,
-        [Description("Optional database name, to see which extensions that database installed.")] string? database = null,
+        [Description("Optional database name (or database@edition), to see which extensions that database installed.")] string? database = null,
         CancellationToken ct = default)
     {
         // A null, empty or white-space name counts as no name, as in McpConfig.ResolveDatabase.
-        string? name = string.IsNullOrWhiteSpace(database) ? null : IdentifierValidator.Validate(database, "database");
+        string? name = string.IsNullOrWhiteSpace(database) ? null : IdentifierValidator.ValidateDatabase(database);
 
         QueryResult result = await QueryDiagnosticAsync(camus, config, name, "SHOW EXTENSIONS", ct).ConfigureAwait(false);
         return new ListExtensionsResult([.. result.Rows], result.Truncated);
@@ -749,11 +813,12 @@ public sealed class CamusDbTools
     /// <summary>
     /// The database of a tool that cannot run without one: the <paramref name="database"/> argument, or
     /// the default database when the argument is missing or empty (see
-    /// <see cref="McpConfig.RequireDatabase"/>). The name is validated, because some tools put it in the
-    /// SQL text (<c>SHOW BRANCHES FROM &lt;database&gt;</c>).
+    /// <see cref="McpConfig.RequireDatabase"/>). The name can select a schema edition (<c>shop@v2</c>). It
+    /// is validated, because some tools put its database part in the SQL text
+    /// (<c>SHOW BRANCHES FROM &lt;database&gt;</c>, see <see cref="IdentifierValidator.WithoutEdition"/>).
     /// </summary>
     private static string RequiredDatabase(CamusClient camus, string? database) =>
-        IdentifierValidator.Validate(camus.Config.RequireDatabase(database), "database");
+        IdentifierValidator.ValidateDatabase(camus.Config.RequireDatabase(database));
 
     private static Task<QueryResult> QueryDiagnosticAsync(
         CamusClient camus, McpConfig config, string? database, string sql, CancellationToken ct) =>
@@ -835,6 +900,29 @@ public sealed class CamusDbTools
         }
 
         return " RETURNING " + string.Join(", ", returning);
+    }
+
+    /// <summary>
+    /// Refuses a row that has a column the first row does not have. The INSERT statement names the columns
+    /// of the first row only, so such a value would be left out while the tool reports a success. Throws
+    /// <see cref="CamusException"/> with code <c>CADB0400</c> that names the row and its extra columns. The
+    /// names are compared as written, because the values are read by the same exact name.
+    /// </summary>
+    private static void AssertRowColumns(string[] columns, IReadOnlyList<Dictionary<string, JsonElement>> rows)
+    {
+        HashSet<string> known = new(columns, StringComparer.Ordinal);
+        for (int r = 1; r < rows.Count; r++)
+        {
+            string[] extra = [.. rows[r].Keys.Where(k => !known.Contains(k))];
+            if (extra.Length == 0)
+                continue;
+
+            throw new CamusException("CADB0400",
+                $"Row {r + 1} has {(extra.Length == 1 ? "a column" : "columns")} that row 1 does not have: " +
+                $"{string.Join(", ", extra.Select(c => $"'{c}'"))}. Row 1 sets the columns of the insert, and the " +
+                "names must match exactly, also in letter case. No row was stored. Give the column in row 1 too " +
+                "(null for no value), or insert the rows with other columns in a separate call.");
+        }
     }
 
     private static string BuildInsertSql(string verb, string table, string[] columns, List<Dictionary<string, JsonElement>> rows)

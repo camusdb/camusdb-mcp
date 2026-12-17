@@ -13,15 +13,16 @@ using Xunit;
 namespace CamusDB.Mcp.Tests;
 
 /// <summary>
-/// End-to-end tests for the tools that read inline C# functions and triggers: <c>list_functions</c>,
-/// <c>list_triggers</c>, <c>show_create</c> with kind <c>function</c> or <c>trigger</c>, and the
-/// error hint of a function that goes over its budget.
+/// End-to-end tests for the tools that read inline C# functions, procedures and triggers:
+/// <c>list_functions</c>, <c>list_procedures</c>, <c>list_triggers</c>, <c>show_create</c> with kind
+/// <c>function</c>, <c>procedure</c> or <c>trigger</c>, and the error hint of a function that goes over
+/// its budget.
 ///
-/// The server refuses <c>CREATE FUNCTION ... LANGUAGE csharp</c> and <c>CREATE TRIGGER ... LANGUAGE
-/// csharp</c> with <c>CADB0841</c> unless <c>inline_functions_enabled</c> and
-/// <c>inline_triggers_enabled</c> are on. Both settings are off by default and come only from the
-/// configuration file, so these tests skip on <c>CADB0841</c> (CI mounts a configuration that turns
-/// them on).
+/// The server refuses <c>CREATE FUNCTION</c>, <c>CREATE PROCEDURE</c> and <c>CREATE TRIGGER</c> with
+/// <c>LANGUAGE csharp</c> and <c>CADB0841</c> unless <c>inline_functions_enabled</c>,
+/// <c>inline_procedures_enabled</c> and <c>inline_triggers_enabled</c> are on. The settings are off by
+/// default and come only from the configuration file, so these tests skip on <c>CADB0841</c> (CI mounts a
+/// configuration that turns them on).
 /// </summary>
 [Collection("CamusServer")]
 public sealed class TestInlineFunctionTools
@@ -37,7 +38,7 @@ public sealed class TestInlineFunctionTools
 
     private Task ExecuteAsync(string sql) => Camus.ExecuteNonQueryAsync(Db, sql, null, CancellationToken.None);
 
-    /// <summary>Runs a CREATE FUNCTION or CREATE TRIGGER, and skips the test when the server has the inline form off.</summary>
+    /// <summary>Runs a CREATE statement with a C# body, and skips the test when the server has the inline form off.</summary>
     private async Task CreateInlineAsync(string sql)
     {
         try
@@ -46,7 +47,7 @@ public sealed class TestInlineFunctionTools
         }
         catch (CamusException ex) when (ex.Code == "CADB0841")
         {
-            Skip.If(true, $"The server has inline C# functions or triggers off: {ex.Message}");
+            Skip.If(true, $"The server has this inline C# form off: {ex.Message}");
         }
     }
 
@@ -94,6 +95,42 @@ public sealed class TestInlineFunctionTools
         finally
         {
             await BestEffortAsync($"DROP FUNCTION IF EXISTS {function}");
+        }
+    }
+
+    [SkippableFact]
+    public async Task ListProcedures_AndShowCreateProcedure_ReturnInlineProcedure()
+    {
+        _fx.SkipIfUnavailable();
+
+        string table = UniqueName("mcp_it_");
+        string procedure = UniqueName("mcp_pr_");
+        try
+        {
+            await ExecuteAsync($"CREATE TABLE {table} (id INT64 PRIMARY KEY)");
+            await CreateInlineAsync(
+                $"CREATE PROCEDURE {procedure}(k INT64) LANGUAGE csharp AS " +
+                $"$$ await Sql.Set(\"k\", k).ExecuteAsync(\"INSERT INTO {table} (id) VALUES (@k)\"); $$");
+
+            ListProceduresResult procedures = await CamusDbTools.ListProcedures(Camus, Db, CancellationToken.None);
+            Dictionary<string, object?> row = Assert.Single(procedures.Procedures, r => HasValue(r, "name", procedure));
+            Assert.True(HasValue(row, "form", "csharp"));
+            Assert.True(row.ContainsKey("state"));
+
+            ShowCreateResult ddl = await CamusDbTools.ShowCreate(Camus, Db, procedure, "procedure", ct: CancellationToken.None);
+            Assert.Equal(procedure, ddl.Name);
+            Assert.Contains($"CREATE PROCEDURE {procedure}", ddl.Ddl, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("ExecuteAsync", ddl.Ddl);
+
+            // A procedure writes, so the read-only guard must refuse its call.
+            CamusException refused = await Assert.ThrowsAsync<CamusException>(() => CamusDbTools.SelectQuery(
+                Camus, _fx.Config, Db, $"CALL {procedure}(1)", ct: CancellationToken.None));
+            Assert.Equal("CADB0400", refused.Code);
+        }
+        finally
+        {
+            await BestEffortAsync($"DROP PROCEDURE IF EXISTS {procedure}");
+            await BestEffortAsync($"DROP TABLE {table}");
         }
     }
 

@@ -64,18 +64,35 @@ public sealed class CamusClient
         {
             return await action().ConfigureAwait(false);
         }
-        catch (CamusException ex) when (ErrorHint(ex.Code) is { } hint)
+        catch (CamusException ex) when (ErrorHint(ex.Code) is not null)
         {
-            throw new CamusException(ex.Code, $"{ex.Message} Hint: {hint}");
+            throw WithHint(ex);
         }
+    }
+
+    /// <summary>
+    /// Returns <paramref name="ex"/> with its <see cref="ErrorHint"/> added to the message, or the same
+    /// exception when its code has no hint. When the server gave a time to wait
+    /// (<see cref="CamusException.RetryAfter"/>, on a login that the rate limit refused), the hint says it.
+    /// </summary>
+    public static CamusException WithHint(CamusException ex)
+    {
+        if (ErrorHint(ex.Code) is not { } hint)
+            return ex;
+
+        string wait = ex.RetryAfter is { } retryAfter
+            ? $" The server accepts the next login in {Math.Ceiling(retryAfter.TotalSeconds):0} seconds."
+            : "";
+        return new CamusException(ex.Code, $"{ex.Message} Hint: {hint}{wait}", ex) { RetryAfter = ex.RetryAfter };
     }
 
     /// <summary>
     /// Remediation hint for an error code that a retry of the same tool call does not fix, or null
     /// for any other code (which is left alone). The codes are the authentication errors, the
-    /// statement limits a read can meet (CADB0560-CADB0562), the inline C# function and trigger errors
-    /// a read or an insert can meet, and SnapshotTooOld. Each hint says what has to change instead of a
-    /// retry.
+    /// statement limits a read can meet (CADB0560-CADB0562 and CADB0564), the inline C# function and
+    /// trigger errors a read or an insert can meet, the snapshots that cannot be read (CADB0847 and
+    /// CADB0850), and the schema edition errors of a request (CADB0853, CADB0857 and CADB0858). Each hint
+    /// says what has to change instead of a retry.
     /// </summary>
     public static string? ErrorHint(string code) => code switch
     {
@@ -85,8 +102,10 @@ public sealed class CamusClient
             "server process and restart it; a token passed via CAMUS_MCP_ACCESS_TOKEN is never renewed " +
             "and may simply have expired. Retrying this call will not help.",
         "CADB0517" =>
-            "Authenticated, but the user lacks a privilege on a table the statement touches. " +
-            "A superuser must run GRANT <privilege> ON <database>.* TO <user>. Retrying will not help.",
+            "Authenticated, but the user lacks a privilege that the statement needs. A superuser must give it: " +
+            "GRANT <privilege> ON <database>.* TO <user> for tables, GRANT EXECUTE ON FUNCTION <name> TO <user> " +
+            "for an inline C# function, or GRANT MONITOR ON *.* TO <user> for the diagnostic tools. Some " +
+            "statements, such as SHOW EXTENSIONS, accept only a superuser. Retrying will not help.",
         "CADB0518" =>
             "Too many login attempts for this account (the server rate-limits logins per account per " +
             "minute). Wait before retrying.",
@@ -109,6 +128,10 @@ public sealed class CamusClient
             "back. The same statement times out again, so retrying will not help: make it cheaper (a narrower " +
             "WHERE, an indexed predicate, fewer rows; explain_query shows the plan) or split it. An operator " +
             "can raise statement_timeout_ms, which is one value for the whole cluster.",
+        "CADB0564" =>
+            "The statement reads more tables than max_tables_per_statement allows. The count includes each " +
+            "join, subquery, common table expression and view body. The same statement fails again, so retrying " +
+            "will not help: split it into smaller statements. An operator can raise the setting.",
         "CADB0840" =>
             "A call of an inline C# function (or one fire of an inline trigger) went over its time, memory, " +
             "array or stack budget. The same arguments go over it again, so retrying will not help: call the " +
@@ -127,6 +150,24 @@ public sealed class CamusClient
             "SnapshotTooOld: the read needs revision history that the server already pruned, for example a " +
             "read older than the retention age. A retry at the same timestamp gets the same answer. Run " +
             "the read again as a new statement, or read as of a newer time.",
+        "CADB0850" =>
+            "The read names a time before the fork of this branch database, and a branch has no data from " +
+            "before its fork. Retrying will not help: read as of a newer time, or run the read in the source " +
+            "database. list_ancestors gives the source database and the fork time.",
+        "CADB0853" =>
+            "The schema edition after '@' in the database name does not exist, or it takes no requests now. " +
+            "Retrying will not help: run SHOW EDITIONS through select_query with the database name alone, then " +
+            "name an edition whose state is Active or Current, or name no edition.",
+        "CADB0857" =>
+            "A schema edition migration is live, and the server could not compute a column that another edition " +
+            "has. If the message says to name the edition, pass <database>@<edition> as the database (SHOW " +
+            "EDITIONS lists the editions). Otherwise, a value of the row breaks the expression or a rule of the " +
+            "column in the message: change that value. Retrying with the same values will not help.",
+        "CADB0858" =>
+            "The deadline of the schema edition migration passed, so the server refuses the previous edition and " +
+            "each request that names no edition. Retrying will not help: pass <database>@<edition> with the new " +
+            "edition as the database. SHOW EDITIONS through select_query still runs with the database name " +
+            "alone, and its Active row is the new edition.",
         _ => null,
     };
 
@@ -270,9 +311,13 @@ public sealed class CamusClient
     }
 
     /// <summary>
-    /// Maps a JSON scalar to a CamusDB (<see cref="ColumnType"/>, value) pair. Strings map to
-    /// <see cref="ColumnType.String"/>, booleans to <see cref="ColumnType.Bool"/>, and
-    /// null/anything else to <see cref="ColumnType.Null"/>.
+    /// Maps a JSON value that is not an array to a CamusDB (<see cref="ColumnType"/>, value) pair. Strings
+    /// map to <see cref="ColumnType.String"/> and booleans to <see cref="ColumnType.Bool"/>. A JSON null, and
+    /// a value that the caller left out, map to <see cref="ColumnType.Null"/>.
+    ///
+    /// <para>A JSON object maps to <see cref="ColumnType.Jsonb"/> with its JSON text, so a number in it keeps
+    /// each digit. It must never map to NULL: the server would store the NULL and report a success, and the
+    /// document would be lost.</para>
     ///
     /// <para>An integer that fits a long maps to <see cref="ColumnType.Integer64"/>. Any other number
     /// maps to <see cref="ColumnType.Float64"/> when a double keeps every digit of its JSON text, and
@@ -287,7 +332,9 @@ public sealed class CamusClient
         JsonValueKind.True => (ColumnType.Bool, (object?)true),
         JsonValueKind.False => (ColumnType.Bool, (object?)false),
         JsonValueKind.Number => NumberToColumn(element),
-        _ => (ColumnType.Null, null),
+        JsonValueKind.Object => (ColumnType.Jsonb, element.GetRawText()),
+        JsonValueKind.Null or JsonValueKind.Undefined => (ColumnType.Null, null),
+        _ => throw new CamusException("CADB0400", $"A JSON {element.ValueKind} value cannot be a scalar parameter."),
     };
 
     /// <summary>
@@ -312,9 +359,9 @@ public sealed class CamusClient
 
             JsonValueKind elementKind = element.ValueKind == JsonValueKind.False ? JsonValueKind.True : element.ValueKind;
             if (elementKind is not (JsonValueKind.String or JsonValueKind.True or JsonValueKind.Number))
-                throw new CamusException("CADB0400", $"Array parameter '{name}' may only hold strings, numbers, booleans or nulls.");
+                throw new CamusException("CADB0400", $"Array parameter '{name}' may only hold strings, numbers, booleans or nulls. {DocumentArrayNote}");
             if (kind != JsonValueKind.Undefined && kind != elementKind)
-                throw new CamusException("CADB0400", $"Array parameter '{name}' mixes element kinds; every element must have the same type.");
+                throw new CamusException("CADB0400", $"Array parameter '{name}' mixes element kinds; every element must have the same type. {DocumentArrayNote}");
             kind = elementKind;
         }
 
@@ -343,6 +390,13 @@ public sealed class CamusClient
 
         return (elementType, values);
     }
+
+    /// <summary>
+    /// The way to write a JSON document whose top level is an array. A JSON array always binds as a typed
+    /// SQL array, so the caller must send such a document as text, which the server parses for a jsonb column.
+    /// </summary>
+    private const string DocumentArrayNote =
+        "For a jsonb column, pass a document that is an array as one string with its JSON text.";
 
     private static (ColumnType Type, object? Value) NumberToColumn(JsonElement element)
     {

@@ -28,6 +28,9 @@ a user and a password:
 2. CamusDB returns a **token**: a short-lived key that proves the login.
 3. Each statement carries the token, not the password.
 4. The client library gets a new token before the old one expires.
+5. If CamusDB refuses a login because of too many logins, the client library does not send that login
+   again before the time that CamusDB gives. Until then, a call that needs a login fails at once with
+   `CADB0518`.
 
 The server keeps one token for each user and password, for the life of the process. This is
 important, because CamusDB checks a password slowly on purpose, and it limits the number of logins
@@ -45,8 +48,8 @@ for each account.
 ## Privileges
 
 A **privilege** is a permission to do one action, for example to read a table. A **grant** gives a
-privilege to a user. A statement fails with `CADB0517` if the user has no grant for one of the
-tables that it uses.
+privilege to a user. A statement fails with `CADB0517` if the user does not have a privilege that it
+needs, for example on one of its tables.
 
 Give the MCP user only the privileges that the assistant needs. For example, this user can read
 every table of `analytics` and cannot change data:
@@ -58,6 +61,29 @@ GRANT SELECT ON analytics.* TO mcp;
 
 With this grant, the tools that write (`create_database`, `create_table`, `insert_rows`) stay
 visible to the assistant, but CamusDB refuses them.
+
+### Diagnostic tools
+
+The grant above does not cover most of the [diagnostic tools](tools.md#diagnostic-tools). To let the
+assistant use them without a superuser, give the `MONITOR` privilege:
+
+```sql
+GRANT MONITOR ON *.* TO mcp;
+```
+
+- `MONITOR` gives no access to the rows of a table.
+- It shows the names of all databases and tables, and the statements of all users. CamusDB replaces
+  each value in the SQL text of another user with `?`.
+- `list_extensions`, and the `clusterOverrides` part of `get_settings`, need a superuser.
+- CamusDB 0.20.0 and older versions need a superuser for most of the diagnostic tools, also when the
+  user has `MONITOR`.
+
+### Inline functions
+
+By default, each user can call an inline C# function. If an administrator removed that right, the user
+needs `GRANT EXECUTE ON FUNCTION <name> TO mcp`.
+
+### Changes to users and grants
 
 No tool creates users or changes grants. Only a **superuser** (a user with all privileges) can do
 that. Do it from your own connection.

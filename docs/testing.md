@@ -32,16 +32,29 @@ against a server with authentication on, also set `CAMUS_MCP_USER` and `CAMUS_MC
 Set `CAMUS_MCP_REQUIRE_SERVER=1` to make the integration tests fail, not skip, when no server
 answers. CI sets it.
 
-## Inline function and trigger tests
+The test of `get_settings` for a user with the `MONITOR` privilege needs a server with authentication
+on, and a `CAMUS_MCP_USER` that is a superuser. Without them, it skips. CI has authentication off, so it
+skips there.
 
-Some tests create inline C# functions and triggers. By default, CamusDB refuses them with
+## Tests that need a new CamusDB version
+
+The tests of schema editions, `SHOW CLUSTER INDEX USAGE` and the `MONITOR` privilege need a CamusDB
+version later than 0.20.0. They skip on an older server.
+
+## Inline function, procedure and trigger tests
+
+Some tests create inline C# functions, procedures and triggers. By default, CamusDB refuses them with
 `CADB0841`, and these tests skip. To run them, add these lines to the CamusDB configuration file,
 then restart CamusDB:
 
 ```yaml
 inline_functions_enabled: true
 inline_triggers_enabled: true
+inline_procedures_enabled: true
 ```
+
+CamusDB does not start if its configuration file has a key that it does not know. Versions before 0.20.0
+do not know `inline_procedures_enabled`.
 
 No environment variable sets these values.
 

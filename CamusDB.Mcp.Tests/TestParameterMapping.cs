@@ -49,6 +49,29 @@ public sealed class TestParameterMapping
         Assert.Equal(json, value);
     }
 
+    /// <summary>
+    /// A JSON object used to map to NULL, so insert_rows stored NULL, reported a success and lost the
+    /// document. The text must stay as the caller wrote it, with each digit of a number.
+    /// </summary>
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("{\"a\": 1}")]
+    [InlineData("{\"n\": 12345678901234567890.123, \"list\": [1, {\"b\": null}]}")]
+    public void JsonElementToColumn_BindsObjectAsJsonbText(string json)
+    {
+        (ColumnType type, object? value) = CamusClient.JsonElementToColumn(Parse(json));
+        Assert.Equal(ColumnType.Jsonb, type);
+        Assert.Equal(json, value);
+    }
+
+    [Fact]
+    public void JsonElementToColumn_MapsMissingValueToNull()
+    {
+        (ColumnType type, object? value) = CamusClient.JsonElementToColumn(default);
+        Assert.Equal(ColumnType.Null, type);
+        Assert.Null(value);
+    }
+
     [Fact]
     public void JsonArrayToColumn_InfersElementType()
     {
@@ -79,5 +102,6 @@ public sealed class TestParameterMapping
     {
         CamusException ex = Assert.Throws<CamusException>(() => CamusClient.JsonArrayToColumn("p", Parse(json)));
         Assert.Equal("CADB0400", ex.Code);
+        Assert.Contains("jsonb", ex.Message);
     }
 }

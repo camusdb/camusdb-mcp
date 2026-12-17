@@ -12,7 +12,7 @@ server makes the connection string.
 | --- | --- | --- |
 | `CAMUS_MCP_CONNECTION_STRING` | none | The full connection string. When set, the server ignores `CAMUS_MCP_ENDPOINT`. |
 | `CAMUS_MCP_ENDPOINT` | `http://localhost:5095` | The CamusDB address. To spread calls over more than one node, separate the addresses with commas. |
-| `CAMUS_MCP_DEFAULT_DATABASE` | none | The database for a tool call that does not name one, or that names an empty string. The `Database` key of the connection string also sets it. |
+| `CAMUS_MCP_DEFAULT_DATABASE` | none | The database for a tool call that does not name one, or that names an empty string. The `Database` key of the connection string also sets it. It can name a [schema edition](tools.md#schema-editions), for example `shop@v2`. |
 | `CAMUS_MCP_TIMEOUT_SECONDS` | `10` | The time limit of one statement. It applies only with `CAMUS_MCP_ENDPOINT`. |
 | `CAMUS_MCP_MAX_ROWS` | `1000` | The largest number of rows that `select_query` returns. |
 | `CAMUS_MCP_USER` | none | The user to log in as. See [Authentication](authentication.md). |

@@ -55,7 +55,7 @@ causes a refusal. This is the safe direction.
 `CamusDB.Mcp.Tests/TestStatementGuard.cs` tests the check, with cases such as
 `/* SELECT */ INSERT …` and `WITH s AS (SELECT ')') UPDATE …`.
 
-### Inline functions
+### Inline functions and procedures
 
 A `SELECT` can call an inline C# function. This does not break the check, because the body of a
 function cannot read a table or run SQL. A trigger or a procedure can run SQL, but a `SELECT` does
@@ -66,6 +66,8 @@ not start a trigger, and `CALL` is not an allowed first word.
 `create_database`, `create_table` and `insert_rows` do not accept SQL text. They make the SQL from
 typed inputs:
 
-- They accept only names that match `^[a-zA-Z_][a-zA-Z0-9_]*`.
+- They accept only names that match `^[a-zA-Z_][a-zA-Z0-9_]*`. A database name can have a
+  [schema edition](tools.md#schema-editions) after it (`shop@v2`). The edition goes to CamusDB with the
+  request, never in the SQL text.
 - `create_table` accepts only the types in [the type list](tools.md#create_table-columns).
 - They send all values as parameters, never in the SQL text.

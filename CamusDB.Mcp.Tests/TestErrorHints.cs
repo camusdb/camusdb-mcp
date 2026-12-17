@@ -27,10 +27,15 @@ public sealed class TestErrorHints
     [InlineData("CADB0560")]
     [InlineData("CADB0561")]
     [InlineData("CADB0562")]
+    [InlineData("CADB0564")]
     [InlineData("CADB0840")]
     [InlineData("CADB0845")]
     [InlineData("CADB0846")]
     [InlineData("CADB0847")]
+    [InlineData("CADB0850")]
+    [InlineData("CADB0853")]
+    [InlineData("CADB0857")]
+    [InlineData("CADB0858")]
     public void ErrorHint_KnownCode_GivesHint(string code)
     {
         string? hint = CamusClient.ErrorHint(code);
@@ -56,6 +61,7 @@ public sealed class TestErrorHints
     [InlineData("CADB0560", "max_recursive_cte_iterations")]
     [InlineData("CADB0561", "max_table_function_rows")]
     [InlineData("CADB0562", "statement_timeout_ms")]
+    [InlineData("CADB0564", "max_tables_per_statement")]
     public void ErrorHint_StatementLimit_NamesSettingAndSaysNotToRetry(string code, string setting)
     {
         string hint = CamusClient.ErrorHint(code)!;
@@ -67,6 +73,43 @@ public sealed class TestErrorHints
     public void ErrorHint_CompileFailure_PointsToListFunctions()
     {
         Assert.Contains("list_functions", CamusClient.ErrorHint("CADB0845")!);
+    }
+
+    [Theory]
+    [InlineData("CADB0853")]
+    [InlineData("CADB0857")]
+    [InlineData("CADB0858")]
+    public void ErrorHint_Edition_PointsToShowEditions(string code) =>
+        Assert.Contains("SHOW EDITIONS", CamusClient.ErrorHint(code)!);
+
+    [Theory]
+    [InlineData("GRANT MONITOR ON *.*")]
+    [InlineData("GRANT EXECUTE ON FUNCTION")]
+    [InlineData("ON <database>.*")]
+    public void ErrorHint_MissingPrivilege_NamesEachKindOfGrant(string grant) =>
+        Assert.Contains(grant, CamusClient.ErrorHint("CADB0517")!);
+
+    [Fact]
+    public void WithHint_RateLimitedLogin_SaysHowLongToWait()
+    {
+        CamusException refused = new("CADB0518", "Too many login attempts") { RetryAfter = TimeSpan.FromSeconds(41.2) };
+
+        CamusException hinted = CamusClient.WithHint(refused);
+
+        Assert.Equal("CADB0518", hinted.Code);
+        Assert.StartsWith("Too many login attempts Hint: ", hinted.Message);
+        Assert.Contains("in 42 seconds", hinted.Message);
+        Assert.Equal(refused.RetryAfter, hinted.RetryAfter);
+        Assert.Same(refused, hinted.InnerException);
+    }
+
+    [Fact]
+    public void WithHint_NoWaitTimeOrNoHint_AddsNone()
+    {
+        Assert.DoesNotContain("seconds", CamusClient.WithHint(new CamusException("CADB0518", "Busy")).Message);
+
+        CamusException other = new("CADB0400", "Bad input");
+        Assert.Same(other, CamusClient.WithHint(other));
     }
 
     private static CamusClient OfflineClient() => new(McpConfig.FromEnvironment(_ => null));
@@ -132,12 +175,33 @@ public sealed class TestErrorHints
     }
 
     [Fact]
-    public async Task ShowCreate_UnknownKind_ListsFunctionAndTrigger()
+    public async Task ShowCreate_UnknownKind_ListsFunctionProcedureAndTrigger()
     {
         CamusException ex = await Assert.ThrowsAsync<CamusException>(() =>
-            CamusDbTools.ShowCreate(OfflineClient(), "test", "x", "procedure"));
+            CamusDbTools.ShowCreate(OfflineClient(), "test", "x", "index"));
         Assert.Contains("function", ex.Message);
+        Assert.Contains("procedure", ex.Message);
         Assert.Contains("trigger", ex.Message);
+    }
+
+    private static Dictionary<string, System.Text.Json.JsonElement> Row(params string[] columns) =>
+        columns.ToDictionary(c => c, _ => System.Text.Json.JsonSerializer.SerializeToElement(1));
+
+    /// <summary>
+    /// The insert names the columns of the first row only. A value of another column in a later row used to
+    /// be left out while the tool reported a success.
+    /// </summary>
+    [Fact]
+    public async Task InsertRows_LaterRowWithOtherColumn_IsRefusedWithItsName()
+    {
+        CamusException one = await Assert.ThrowsAsync<CamusException>(() => CamusDbTools.InsertRows(
+            OfflineClient(), "test", "t", [Row("id", "f"), Row("id", "f"), Row("id", "b", "f")]));
+        Assert.Equal("CADB0400", one.Code);
+        Assert.Contains("Row 3 has a column that row 1 does not have: 'b'.", one.Message);
+
+        CamusException more = await Assert.ThrowsAsync<CamusException>(() => CamusDbTools.InsertRows(
+            OfflineClient(), "test", "t", [Row("id"), Row("ID", "b")]));
+        Assert.Contains("Row 2 has columns that row 1 does not have: 'ID', 'b'.", more.Message);
     }
 
     [Fact]
