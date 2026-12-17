@@ -26,11 +26,12 @@ builder.Logging.SetMinimumLevel(LogLevel.Warning);
 builder.Services.AddSingleton(config);
 builder.Services.AddSingleton<CamusClient>();
 
-// MCP server over stdio. The filter gives the agent the code and the message of a failed call.
+// MCP server over stdio. The filter gives the agent the code and the message of a failed call. The JSON
+// options hold the source-generated metadata of the tool types, which a NativeAOT build needs.
 builder.Services
     .AddMcpServer()
     .WithStdioServerTransport()
-    .WithTools<CamusDbTools>()
+    .WithTools<CamusDbTools>(ToolJsonContext.CreateOptions())
     .WithRequestFilters(filters => filters.AddCallToolFilter(ToolErrorFilter.Wrap));
 
 await builder.Build().RunAsync();

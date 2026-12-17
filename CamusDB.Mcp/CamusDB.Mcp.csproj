@@ -7,6 +7,18 @@
     <LangVersion>latest</LangVersion>
     <AssemblyName>CamusDB.Mcp</AssemblyName>
     <RootNamespace>CamusDB.Mcp</RootNamespace>
+    <!-- The server can be published as a NativeAOT binary (dotnet publish with PublishAot=true).
+         These settings give the normal build the same limits: the analyzers run in each build, a call that
+         trimming or AOT can break is an error, and the JSON reflection is off, so the tests find a type
+         that is missing from ToolJsonContext. -->
+    <IsAotCompatible>true</IsAotCompatible>
+    <WarningsAsErrors>$(WarningsAsErrors);IL2026;IL3050</WarningsAsErrors>
+    <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
+    <!-- A native binary has no ICU of its own, and on Linux it does not start without the ICU library of
+         the system. This server formats nothing for a culture. -->
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- PublishAot turns HTTP/3 off. Keep it for a connection string with HttpVersion=3. -->
+    <Http3Support>true</Http3Support>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="ModelContextProtocol" Version="2.2.0" />

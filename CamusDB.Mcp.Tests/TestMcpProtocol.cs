@@ -150,6 +150,73 @@ public sealed class TestMcpProtocol : IClassFixture<McpServerProcessFixture>
         Assert.False(selectIsError, select);
     }
 
+    // The cells of a row are declared as object, so a cell type with no entry in ToolJsonContext fails only
+    // here, in the server process, where the JSON reflection is off.
+    [SkippableFact]
+    public async Task EachColumnType_ReachesAgentAsJson()
+    {
+        _camus.SkipIfUnavailable();
+
+        string table = "mcp_types_" + Guid.NewGuid().ToString("N")[..12];
+        (string Name, string Type, object? Value)[] columns =
+        [
+            ("id", "int64", 1),
+            ("c_string", "string", "x"),
+            ("c_float64", "float64", 1.5),
+            ("c_float32", "float32", 2.25),
+            ("c_bool", "bool", true),
+            ("c_numeric", "numeric", 12.5),
+            ("c_date", "date", "2026-01-02"),
+            ("c_datetime", "datetime", "2026-01-02T03:04:05Z"),
+            ("c_uuid", "uuid", "6f9619ff-8b86-d011-b42d-00c04fc964ff"),
+            ("c_jsonb", "jsonb", new { a = 1 }),
+            ("c_ints", "array(int64)", new long?[] { 1, null }),
+            ("c_strings", "array(string)", new[] { "a", "b" }),
+            ("c_null", "string", null),
+        ];
+
+        try
+        {
+            (bool createIsError, string create) = await CallAsync(_mcp.WithDefault, "create_table", new()
+            {
+                ["name"] = table,
+                ["columns"] = columns.Select(c => new { name = c.Name, type = c.Type, primary = c.Name == "id" }).ToArray(),
+            });
+            Assert.False(createIsError, create);
+
+            (bool insertIsError, string insert) = await CallAsync(_mcp.WithDefault, "insert_rows", new()
+            {
+                ["table"] = table,
+                ["rows"] = new[] { columns.ToDictionary(c => c.Name, c => c.Value) },
+            });
+            Assert.False(insertIsError, insert);
+
+            (bool selectIsError, string select) = await CallAsync(
+                _mcp.WithDefault, "select_query", new() { ["sql"] = $"SELECT * FROM {table}" });
+            Assert.False(selectIsError, select);
+
+            using JsonDocument document = JsonDocument.Parse(select);
+            JsonElement row = document.RootElement.GetProperty("rows")[0];
+            Assert.Equal(1, row.GetProperty("id").GetInt64());
+            Assert.Equal("x", row.GetProperty("c_string").GetString());
+            Assert.Equal(1.5, row.GetProperty("c_float64").GetDouble());
+            Assert.Equal(2.25, row.GetProperty("c_float32").GetDouble());
+            Assert.True(row.GetProperty("c_bool").GetBoolean());
+            Assert.Equal("12.5", row.GetProperty("c_numeric").GetString());
+            Assert.Equal("2026-01-02T00:00:00Z", row.GetProperty("c_date").GetString());
+            Assert.Equal("2026-01-02T03:04:05Z", row.GetProperty("c_datetime").GetString());
+            Assert.Equal("6f9619ff-8b86-d011-b42d-00c04fc964ff", row.GetProperty("c_uuid").GetString());
+            Assert.Equal(JsonValueKind.String, row.GetProperty("c_jsonb").ValueKind);
+            Assert.Equal("[1,null]", row.GetProperty("c_ints").GetRawText());
+            Assert.Equal("[\"a\",\"b\"]", row.GetProperty("c_strings").GetRawText());
+            Assert.Equal(JsonValueKind.Null, row.GetProperty("c_null").ValueKind);
+        }
+        finally
+        {
+            await _camus.Client.ExecuteNonQueryAsync(_mcp.Database, $"DROP TABLE IF EXISTS {table}", null, CancellationToken.None);
+        }
+    }
+
     // -------------------------------------------------------------------------
     // stdout is the JSON-RPC channel
     // -------------------------------------------------------------------------
@@ -157,14 +224,14 @@ public sealed class TestMcpProtocol : IClassFixture<McpServerProcessFixture>
     [Fact]
     public async Task FailedCalls_WriteOnlyJsonRpcToStdout_AndTheLogToStderr()
     {
-        ProcessStartInfo start = new("dotnet")
+        (string fileName, string[] arguments) = McpServerProcessFixture.ServerCommand;
+        ProcessStartInfo start = new(fileName, arguments)
         {
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
         };
-        start.ArgumentList.Add(McpServerProcessFixture.ServerPath);
         foreach ((string key, string? value) in McpServerProcessFixture.ServerEnvironment(null))
             start.Environment[key] = value;
 

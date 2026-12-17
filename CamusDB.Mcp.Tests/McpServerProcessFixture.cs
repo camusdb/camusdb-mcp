@@ -31,8 +31,15 @@ public sealed class McpServerProcessFixture : IAsyncLifetime
     /// <summary>The default database of <see cref="WithDefault"/>.</summary>
     public string Database { get; } = Environment.GetEnvironmentVariable("CAMUS_MCP_DEFAULT_DATABASE") ?? "test";
 
-    /// <summary>The server assembly that the tests start with <c>dotnet</c>.</summary>
-    public static string ServerPath => Path.Combine(AppContext.BaseDirectory, "CamusDB.Mcp.dll");
+    /// <summary>
+    /// The command that starts the server. By default it is <c>dotnet</c> with the built assembly. When
+    /// <c>CAMUS_MCP_TEST_SERVER</c> has the path of a published binary, the tests start that binary, so
+    /// the same tests can check the NativeAOT build.
+    /// </summary>
+    public static (string FileName, string[] Arguments) ServerCommand =>
+        Environment.GetEnvironmentVariable("CAMUS_MCP_TEST_SERVER") is { Length: > 0 } binary
+            ? (binary, [])
+            : ("dotnet", [Path.Combine(AppContext.BaseDirectory, "CamusDB.Mcp.dll")]);
 
     /// <summary>
     /// The environment of a server process. The process inherits the test environment (so credentials
@@ -54,11 +61,12 @@ public sealed class McpServerProcessFixture : IAsyncLifetime
 
     private static Task<McpClient> StartAsync(string? defaultDatabase)
     {
+        (string fileName, string[] arguments) = ServerCommand;
         StdioClientTransport transport = new(new StdioClientTransportOptions
         {
             Name = "camusdb-mcp",
-            Command = "dotnet",
-            Arguments = [ServerPath],
+            Command = fileName,
+            Arguments = arguments,
             EnvironmentVariables = ServerEnvironment(defaultDatabase),
         });
 
