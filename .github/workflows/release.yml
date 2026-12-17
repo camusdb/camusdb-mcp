@@ -1,0 +1,254 @@
+name: Release
+
+# Makes a GitHub release with the NativeAOT binary of camusdb-mcp for each platform, and publishes the
+# .NET tool package CamusDB.Mcp on nuget.org. It runs when a v* tag is pushed. To make the release
+# for a tag that is already on GitHub, start this workflow by hand with the tag:
+# gh workflow run release.yml -f tag=v0.20.0
+#
+# The tag must be the version in CamusDB.Mcp.csproj with a v before it. The binaries come from the
+# NativeAOT workflow, so each one passed the smoke test before the release gets it. A version on
+# nuget.org cannot be deleted, so the package goes to nuget.org last: after the unit tests, the smoke
+# test and the GitHub release pass.
+#
+# The nuget job uses trusted publishing: nuget.org exchanges the GitHub OIDC token of the job for an
+# API key that is valid for one hour, so the repository keeps no API key. This needs a trusted
+# publishing policy on nuget.org (repository owner camusdb, repository camusdb-mcp, workflow file
+# release.yml) and the repository secret NUGET_USER, the nuget.org user name of the policy. See
+# docs/releasing.md.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The tag to release, for example v0.20.0
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  check:
+    name: Check the tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.tag.outputs.version }}
+      prerelease: ${{ steps.tag.outputs.prerelease }}
+    steps:
+      - name: Read the tag
+        id: tag
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if [[ ! "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)$ ]]; then
+            echo "::error::The tag '$TAG' is not a version tag such as v0.20.0."
+            exit 1
+          fi
+          version="${BASH_REMATCH[1]}"
+          # A version with a suffix, such as 0.21.0-beta.1, makes a prerelease.
+          prerelease=false
+          if [[ "$version" == *-* ]]; then
+            prerelease=true
+          fi
+          {
+            echo "tag=$TAG"
+            echo "version=$version"
+            echo "prerelease=$prerelease"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ steps.tag.outputs.tag }}
+
+      - name: Compare the tag with the project version
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          project=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' CamusDB.Mcp/CamusDB.Mcp.csproj | tr -d '\r' | head -n 1)
+          if [ "$project" != "$VERSION" ]; then
+            echo "::error::The tag is for version $VERSION, but CamusDB.Mcp.csproj has version '$project'."
+            exit 1
+          fi
+          echo "The tag and CamusDB.Mcp.csproj have version $VERSION."
+
+  build:
+    name: Build
+    needs: check
+    uses: ./.github/workflows/native-aot.yml
+    with:
+      ref: refs/tags/${{ needs.check.outputs.tag }}
+
+  release:
+    name: Publish the release
+    needs: [check, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.check.outputs.tag }}
+      VERSION: ${{ needs.check.outputs.version }}
+      PRERELEASE: ${{ needs.check.outputs.prerelease }}
+    steps:
+      # The scripts come from the commit of this run. On a manual start for an older tag, the tag can
+      # be older than the scripts. LICENSE.txt and README.md for the archives come from the tag.
+      - uses: actions/checkout@v7
+
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ needs.check.outputs.tag }}
+          path: tag-source
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: camusdb-mcp-*
+          path: ${{ runner.temp }}/binaries
+
+      - name: Pack the binaries
+        run: >
+          python3 scripts/package_release.py
+          --version "$VERSION" --tag "$TAG" --repo "$GITHUB_REPOSITORY"
+          --source tag-source --binaries "$RUNNER_TEMP/binaries" --out "$RUNNER_TEMP/dist"
+          --notes "$RUNNER_TEMP/release-notes.md"
+
+      - name: Check the Linux x64 archive
+        run: |
+          cd "$RUNNER_TEMP/dist"
+          sha256sum -c SHA256SUMS
+          tar -xzf "camusdb-mcp-$VERSION-linux-x64.tar.gz" -C "$RUNNER_TEMP"
+          output=$("$RUNNER_TEMP/camusdb-mcp-$VERSION-linux-x64/camusdb-mcp" --version)
+          echo "$output"
+          if ! grep -qF "camusdb-mcp $VERSION" <<< "$output"; then
+            echo "::error::camusdb-mcp --version does not print version $VERSION."
+            exit 1
+          fi
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          files=("$RUNNER_TEMP"/dist/*)
+          # When the release is already there (a second run of this workflow), only replace its files.
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            flags=()
+            if [ "$PRERELEASE" = "true" ]; then
+              flags+=(--prerelease)
+            fi
+            gh release create "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "camusdb-mcp $VERSION" --notes-file "$RUNNER_TEMP/release-notes.md" --generate-notes \
+              "${flags[@]}"
+          fi
+
+  # Tests and packs the .NET tool for the tag. This job has no secret and no OIDC token: only the nuget
+  # job can get an API key.
+  pack:
+    name: Pack the .NET tool
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ needs.check.outputs.tag }}
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      # No CamusDB server runs here, so only the unit tests run. The CI workflow runs the others.
+      - name: Run the unit tests
+        run: dotnet test camusdb-mcp.sln -c Release
+
+      - name: Pack
+        run: >
+          dotnet pack CamusDB.Mcp/CamusDB.Mcp.csproj
+          -c Release -p:ContinuousIntegrationBuild=true
+          -o "$RUNNER_TEMP/nupkg"
+
+      # --source replaces nuget.org, so the tool comes from the package of this run.
+      - name: Check the package
+        run: |
+          package="$RUNNER_TEMP/nupkg/CamusDB.Mcp.$VERSION.nupkg"
+          if [ ! -f "$package" ]; then
+            echo "::error::dotnet pack did not make CamusDB.Mcp.$VERSION.nupkg."
+            ls -l "$RUNNER_TEMP/nupkg"
+            exit 1
+          fi
+          dotnet tool install CamusDB.Mcp --version "$VERSION" \
+            --source "$RUNNER_TEMP/nupkg" --tool-path "$RUNNER_TEMP/tool"
+          output=$("$RUNNER_TEMP/tool/camusdb-mcp" --version)
+          echo "$output"
+          if ! grep -qF "camusdb-mcp $VERSION" <<< "$output"; then
+            echo "::error::camusdb-mcp --version from the package does not print version $VERSION."
+            exit 1
+          fi
+
+      # The name must not start with camusdb-mcp-: the release job downloads the artifacts camusdb-mcp-*.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: nuget-package
+          path: ${{ runner.temp }}/nupkg/CamusDB.Mcp.${{ needs.check.outputs.version }}.nupkg
+          if-no-files-found: error
+          retention-days: 14
+
+  nuget:
+    name: Publish the .NET tool
+    needs: [check, pack, release]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: nuget-package
+          path: ${{ runner.temp }}/nupkg
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Check the NuGet user
+        env:
+          NUGET_USER: ${{ secrets.NUGET_USER }}
+        run: |
+          if [ -z "$NUGET_USER" ]; then
+            echo "::error::The repository secret NUGET_USER is not set. Set it to the nuget.org user name that owns the trusted publishing policy."
+            exit 1
+          fi
+
+      # The API key is valid for one hour, so the job gets it just before the push.
+      - name: Log in to nuget.org
+        id: login
+        uses: NuGet/login@v1
+        with:
+          user: ${{ secrets.NUGET_USER }}
+
+      # With --skip-duplicate, the push passes when the version is already on nuget.org: a second run,
+      # or a manual start for an older tag.
+      - name: Push the package
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: >
+          dotnet nuget push "$RUNNER_TEMP/nupkg/CamusDB.Mcp.$VERSION.nupkg"
+          --api-key "$NUGET_API_KEY"
+          --source https://api.nuget.org/v3/index.json
+          --skip-duplicate

@@ -11,6 +11,17 @@ using CamusDB.Mcp.Tools;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using System.Reflection;
+
+// Any other start waits for an MCP client on stdin, so this is the way to check an installation.
+if (args is ["--version"])
+{
+    string? version = typeof(CamusDbTools).Assembly
+        .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+    // The SDK adds "+<commit>" to the version.
+    Console.WriteLine($"camusdb-mcp {version?.Split('+')[0]}");
+    return;
+}
 
 McpConfig config = McpConfig.FromEnvironment();
 

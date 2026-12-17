@@ -7,7 +7,20 @@
     <LangVersion>latest</LangVersion>
     <AssemblyName>CamusDB.Mcp</AssemblyName>
     <RootNamespace>CamusDB.Mcp</RootNamespace>
-    <!-- The server can be published as a NativeAOT binary (dotnet publish with PublishAot=true).
+    <!-- The .NET tool package. The release workflow checks that the tag has the same version. -->
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>camusdb-mcp</ToolCommandName>
+    <PackageId>CamusDB.Mcp</PackageId>
+    <Version>0.20.0</Version>
+    <Authors>CamusDB</Authors>
+    <Company>CamusDB</Company>
+    <Description>MCP server that lets AI assistants read the schema, run read-only queries, create tables and insert rows in a CamusDB database</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/camusdb/camusdb-mcp</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/camusdb/camusdb-mcp</RepositoryUrl>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageTags>camusdb;mcp;model-context-protocol;database;sql;ai</PackageTags>
+    <!-- The releases have NativeAOT binaries (dotnet publish with PublishAot=true and PackAsTool=false).
          These settings give the normal build the same limits: the analyzers run in each build, a call that
          trimming or AOT can break is an error, and the JSON reflection is off, so the tests find a type
          that is missing from ToolJsonContext. -->
@@ -24,5 +37,8 @@
     <PackageReference Include="ModelContextProtocol" Version="2.2.0" />
     <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.12" />
     <PackageReference Include="CamusDB.Client" Version="0.21.3" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="../README.md" Pack="true" PackagePath="/" />
   </ItemGroup>
 </Project>

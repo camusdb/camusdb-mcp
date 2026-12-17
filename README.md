@@ -14,22 +14,24 @@ and insert rows. It uses only one CamusDB package:
 ## Quick start
 
 1. Start a CamusDB server. By default, the MCP server connects to `http://localhost:5095`.
-2. Install the [.NET 10 SDK](https://dotnet.microsoft.com/download).
-3. Build the server: `dotnet build camusdb-mcp.sln`
-4. Add the server to your MCP client. See [Getting started](docs/getting-started.md).
+2. Install `camusdb-mcp` as one native binary that does not need .NET, or as a .NET tool. See
+   [Install](https://github.com/camusdb/camusdb-mcp/blob/main/docs/install.md).
+3. Add the server to your MCP client. See [Getting started](https://github.com/camusdb/camusdb-mcp/blob/main/docs/getting-started.md).
 
 ## Documentation
 
 | Document | Contents |
 | --- | --- |
-| [Getting started](docs/getting-started.md) | Build the server and add it to an MCP client. |
-| [Configuration](docs/configuration.md) | The environment variables that the server reads. |
-| [Authentication](docs/authentication.md) | Users, privileges and TLS. |
-| [Tools](docs/tools.md) | Each tool, its inputs and its results. |
-| [Security](docs/security.md) | How the server keeps read tools read-only, and how to limit its access. |
-| [Error codes](docs/error-codes.md) | Errors that a retry does not fix, and what to do. |
-| [Testing](docs/testing.md) | Run the unit tests and the integration tests. |
+| [Install](https://github.com/camusdb/camusdb-mcp/blob/main/docs/install.md) | Native binaries for Linux, macOS and Windows, the .NET tool, and the build from source. |
+| [Getting started](https://github.com/camusdb/camusdb-mcp/blob/main/docs/getting-started.md) | Add the server to an MCP client. |
+| [Configuration](https://github.com/camusdb/camusdb-mcp/blob/main/docs/configuration.md) | The environment variables that the server reads. |
+| [Authentication](https://github.com/camusdb/camusdb-mcp/blob/main/docs/authentication.md) | Users, privileges and TLS. |
+| [Tools](https://github.com/camusdb/camusdb-mcp/blob/main/docs/tools.md) | Each tool, its inputs and its results. |
+| [Security](https://github.com/camusdb/camusdb-mcp/blob/main/docs/security.md) | How the server keeps read tools read-only, and how to limit its access. |
+| [Error codes](https://github.com/camusdb/camusdb-mcp/blob/main/docs/error-codes.md) | Errors that a retry does not fix, and what to do. |
+| [Testing](https://github.com/camusdb/camusdb-mcp/blob/main/docs/testing.md) | Run the unit tests, the integration tests and the test of the native binary. |
+| [Releasing](https://github.com/camusdb/camusdb-mcp/blob/main/docs/releasing.md) | Publish a version on GitHub and nuget.org. |
 
 ## License
 
-MIT. See [LICENSE.txt](LICENSE.txt).
+MIT. See [LICENSE.txt](https://github.com/camusdb/camusdb-mcp/blob/main/LICENSE.txt).

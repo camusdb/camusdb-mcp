@@ -15,6 +15,23 @@ call the tools through the MCP protocol, as an MCP client does. They check the t
 call, the input schema of the tools, and that stdout carries only MCP messages. The tests of calls
 that the server refuses before CamusDB need no CamusDB server.
 
+## Test the native binary
+
+By default, the protocol tests start the normal build. When `CAMUS_MCP_TEST_SERVER` has the full path of a
+[native binary](install.md#build-a-native-binary), they start that binary.
+
+`scripts/aot_smoke.py` sets this variable and runs the protocol tests. It starts a temporary CamusDB
+server on free ports, with its data in a temporary folder, and stops it at the end:
+
+```sh
+dotnet publish CamusDB.Mcp -c Release -p:PublishAot=true -p:PackAsTool=false -o out/native
+dotnet tool install CamusDB.Server --tool-path out/camusdb-server
+python3 scripts/aot_smoke.py --binary out/native/CamusDB.Mcp --server out/camusdb-server/camusdb
+```
+
+The JSON reflection of .NET is off in each build, as in a native binary. So each type that a tool takes or
+returns needs an entry in `ToolJsonContext`. `TestToolJsonContext` fails when an entry is missing.
+
 ## Run the integration tests
 
 1. Start a CamusDB server.
@@ -63,3 +80,6 @@ No environment variable sets these values.
 CI runs the tests against the `camusdb/camusdb:latest` Docker image, with authentication off. It
 replaces the configuration file of the image with `.github/camusdb-ci.yml`, which turns on the
 inline settings.
+
+The NativeAOT workflow publishes the native binary for six platforms and runs `scripts/aot_smoke.py` with
+each one. See [Releasing](releasing.md#the-nativeaot-workflow).

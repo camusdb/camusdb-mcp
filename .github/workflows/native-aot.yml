@@ -1,0 +1,108 @@
+name: NativeAOT
+
+# Publishes camusdb-mcp as a NativeAOT binary for each platform, and runs scripts/aot_smoke.py with the
+# binary against a temporary CamusDB server. The CI workflow tests the normal build, so it does not find
+# the failures that only a trimmed binary has. The release workflow (release.yml) also calls this
+# workflow, so a release gets only binaries that passed the smoke test.
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**']
+  pull_request:
+    paths-ignore: ['**.md', 'docs/**']
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: The tag or commit to build. Empty means the commit of the event.
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+# In a call from release.yml, github.workflow is "Release" and inputs.ref is the tag, so a release build
+# and a push to main are in different groups. Only a pull request cancels its older run.
+concurrency:
+  group: native-aot-${{ github.workflow }}-${{ inputs.ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The server for the smoke test. It is a .NET tool, so it runs on each runner.
+  CAMUSDB_SERVER_VERSION: 0.20.2
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  publish:
+    name: ${{ matrix.rid }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # NativeAOT does not compile for another operating system, so each RID builds on its own OS.
+        # Ubuntu 22.04 keeps the glibc requirement of the Linux binaries at 2.35, so they also run on
+        # older distributions. CamusDB.Server 0.20.2 has no RocksDB library for Windows ARM64, so the
+        # server does not start there: in that job, the tests that need a server skip.
+        include:
+          - { rid: linux-x64, os: ubuntu-22.04 }
+          - { rid: linux-arm64, os: ubuntu-22.04-arm }
+          - { rid: osx-arm64, os: macos-26 }
+          - { rid: osx-x64, os: macos-26-intel }
+          - { rid: win-x64, os: windows-2025, exe: .exe }
+          - { rid: win-arm64, os: windows-11-arm, exe: .exe, no-server: true }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+
+      - name: Install the NativeAOT linker tools
+        if: runner.os == 'Linux'
+        run: |
+          if ! dpkg -s clang zlib1g-dev > /dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y clang zlib1g-dev
+          fi
+
+      - name: Publish
+        run: >
+          dotnet publish CamusDB.Mcp/CamusDB.Mcp.csproj
+          -c Release -r ${{ matrix.rid }}
+          -p:PublishAot=true -p:PackAsTool=false
+          -o out/${{ matrix.rid }}
+
+      - name: Install the CamusDB server
+        if: ${{ !matrix.no-server }}
+        run: >
+          dotnet tool install CamusDB.Server
+          --version "$CAMUSDB_SERVER_VERSION"
+          --tool-path "$RUNNER_TEMP/camusdb-server"
+
+      - name: Smoke test
+        run: |
+          server=()
+          if [ "${{ matrix.no-server }}" != "true" ]; then
+            server=(--server "$RUNNER_TEMP/camusdb-server/camusdb${{ matrix.exe }}")
+          fi
+          python scripts/aot_smoke.py --binary "out/${{ matrix.rid }}/CamusDB.Mcp${{ matrix.exe }}" "${server[@]}"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: camusdb-mcp-${{ matrix.rid }}
+          path: out/${{ matrix.rid }}/CamusDB.Mcp${{ matrix.exe }}
+          if-no-files-found: error
+          retention-days: 14

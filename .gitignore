@@ -1,6 +1,7 @@
 ## .NET build output
 bin/
 obj/
+/out/
 
 ## Rider / VS
 .idea/

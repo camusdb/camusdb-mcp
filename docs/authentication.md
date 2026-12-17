@@ -10,7 +10,7 @@ a user and a password:
 {
   "mcpServers": {
     "camusdb": {
-      "command": "/path/to/CamusDB.Mcp/bin/Debug/net10.0/CamusDB.Mcp",
+      "command": "camusdb-mcp",
       "env": {
         "CAMUS_MCP_ENDPOINT": "https://camus.internal:7141",
         "CAMUS_MCP_DEFAULT_DATABASE": "mydb",
