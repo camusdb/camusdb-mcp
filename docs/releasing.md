@@ -22,9 +22,14 @@ The workflow `.github/workflows/release.yml` starts when the tag arrives on GitH
 5. It runs `camusdb-mcp --version` from the Linux x64 archive.
 6. It publishes the GitHub release.
 7. It publishes the package `CamusDB.Mcp` on nuget.org.
+8. It checks that the package on nuget.org is the package from step 3
+   (see [The check of the package on nuget.org](#the-check-of-the-package-on-nugetorg)).
 
-A version on nuget.org cannot be deleted. It can only be unlisted. Thus the push to nuget.org is the last
-step, and it starts only when all the other steps pass.
+A version on nuget.org cannot be deleted. It can only be unlisted. Thus the push to nuget.org starts only
+when all the steps before it pass.
+
+Do not upload the package by hand. nuget.org keeps the first package that it gets for a version, so it then
+refuses the package of the workflow.
 
 A tag with a suffix, such as `v0.21.0-beta.1`, makes a prerelease on GitHub and on nuget.org. To make the
 release for a tag that is already on GitHub, start the workflow by hand:
@@ -35,10 +40,30 @@ gh workflow run release.yml -f tag=v0.20.0
 
 On a manual start, the scripts that pack the archives come from the branch that starts the workflow. The
 binaries, `LICENSE.txt` and `README.md` come from the tag. If the release is already there, the workflow
-replaces only its files. If the version is already on nuget.org, the push skips the package.
+replaces only its files. If the version is already on nuget.org, the push skips the package, and the last
+job compares the two packages.
 
 A native binary contains the .NET runtime. An update of .NET on the computer of a user does not change it,
 so a security fix in .NET needs a new release.
+
+## The check of the package on nuget.org
+
+The push passes when nuget.org already has the version, so it does not show where that package came from.
+The `verify` job finds this. It runs `scripts/check_nuget_package.py`, which downloads the version from
+nuget.org and compares each file in it with the package of the workflow. It does not compare
+`.signature.p7s`, because nuget.org adds that file to each package.
+
+nuget.org shows a new version only after it validates the package. This can take more than 30 minutes. The
+job waits up to 60 minutes.
+
+If the job fails, read its log:
+
+- **The job could not get the package.** The check did not run. Wait until nuget.org shows the version, and
+  then run the failed job again: `gh run rerun <run-id> --failed`.
+- **Files are not the same.** The package on nuget.org came from another build. One cause is an upload by
+  hand. Another cause is a manual start for an older tag: a newer .NET SDK makes a different
+  `CamusDB.Mcp.dll` from the same commit. If you do not know the source of the package, unlist the version
+  and release a new one.
 
 ## The NativeAOT workflow
 

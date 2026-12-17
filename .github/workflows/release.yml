@@ -8,7 +8,8 @@ name: Release
 # The tag must be the version in CamusDB.Mcp.csproj with a v before it. The binaries come from the
 # NativeAOT workflow, so each one passed the smoke test before the release gets it. A version on
 # nuget.org cannot be deleted, so the package goes to nuget.org last: after the unit tests, the smoke
-# test and the GitHub release pass.
+# test and the GitHub release pass. Then the verify job checks that the package on nuget.org is the
+# package of this run.
 #
 # The nuget job uses trusted publishing: nuget.org exchanges the GitHub OIDC token of the job for an
 # API key that is valid for one hour, so the repository keeps no API key. This needs a trusted
@@ -243,7 +244,8 @@ jobs:
           user: ${{ secrets.NUGET_USER }}
 
       # With --skip-duplicate, the push passes when the version is already on nuget.org: a second run,
-      # or a manual start for an older tag.
+      # or a manual start for an older tag. The push also passes when the version came from another
+      # source, so the verify job compares the packages.
       - name: Push the package
         env:
           NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
@@ -252,3 +254,29 @@ jobs:
           --api-key "$NUGET_API_KEY"
           --source https://api.nuget.org/v3/index.json
           --skip-duplicate
+
+  # Fails when the package on nuget.org is not the package of the pack job, for example after an upload
+  # by hand. This is not a part of the nuget job: the script runs without the OIDC token, and the check
+  # can run again without another push.
+  verify:
+    name: Check the package on nuget.org
+    needs: [check, nuget]
+    runs-on: ubuntu-24.04
+    # nuget.org can need more than 30 minutes to show a new version. The script waits up to 60 minutes.
+    timeout-minutes: 70
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      # The script comes from the commit of this run, because an older tag does not have it.
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: nuget-package
+          path: ${{ runner.temp }}/nupkg
+
+      - name: Compare the packages
+        run: >
+          python3 scripts/check_nuget_package.py
+          --package "$RUNNER_TEMP/nupkg/CamusDB.Mcp.$VERSION.nupkg"
+          --id CamusDB.Mcp --version "$VERSION"
